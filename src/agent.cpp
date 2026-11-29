@@ -781,6 +781,11 @@ void replace_token(UI& ui, size_t start, size_t end, const std::string& repl) {
 
 }  // namespace
 
+void Agent::reset_tab_completion() {
+    tab_cycle_ = TabCycle{};
+    ui_.clear_hints();
+}
+
 // Tab completion: first press extends to the longest common prefix and lists
 // candidates; further presses cycle through them.
 void Agent::handle_tab() {
@@ -1146,8 +1151,8 @@ void Agent::flush_queue() {
 }
 
 // Read keys while generating. Called from curl callbacks and from a running
-// tool's wait, so it must touch only the input line and the queue - never
-// dispatch a prompt or command.
+// tool's wait, so it may edit/complete the input and queue submissions, but
+// never dispatch a prompt or command directly.
 void Agent::pump_input() {
     // A resize mid-response would otherwise leave the viewport sized for the
     // old terminal until the next pass returned; the main loop is the only
@@ -1169,6 +1174,7 @@ void Agent::pump_input() {
         } else {
             Terminal::sigint_count.store(0);
         }
+        if (ev->key != Key::Tab) reset_tab_completion();
         switch (ev->key) {
             case Key::Enter: {
                 std::string line = util::trim(ui_.input_buf());
@@ -1204,8 +1210,14 @@ void Agent::pump_input() {
                     ui_.redraw();
                 }
                 break;
-            case Key::Backspace: ui_.input_backspace(); ui_.redraw(); break;
-            case Key::Delete:    ui_.input_delete();    ui_.redraw(); break;
+            case Key::Backspace:
+                ui_.input_backspace();
+                ui_.redraw();
+                break;
+            case Key::Delete:
+                ui_.input_delete();
+                ui_.redraw();
+                break;
             case Key::Left:      ui_.input_left();      ui_.redraw(); break;
             case Key::Right:     ui_.input_right();     ui_.redraw(); break;
             case Key::Home:      ui_.input_home();      ui_.redraw(); break;
@@ -1215,7 +1227,11 @@ void Agent::pump_input() {
             case Key::Escape:    ui_.set_input(""); ui_.redraw(); break;
             case Key::PageUp:    ui_.scroll_page_up();   ui_.redraw(); break;
             case Key::PageDown:  ui_.scroll_page_down(); ui_.redraw(); break;
-            default: break;  // Tab and other keys are ignored while busy
+            case Key::Tab:
+                handle_tab();  // completion does not interrupt generation
+                ui_.redraw();
+                break;
+            default: break;
         }
     }
 }
@@ -1495,10 +1511,7 @@ int Agent::run() {
         // A completion cycle is valid only across consecutive Tab presses.
         // Any intervening key invalidates it, even if the user later edits
         // the input back to the exact same bytes (e.g. add/remove a space).
-        if (ev->key != Key::Tab) {
-            tab_cycle_ = TabCycle{};
-            ui_.clear_hints();
-        }
+        if (ev->key != Key::Tab) reset_tab_completion();
 
         switch (ev->key) {
             case Key::CtrlQ:

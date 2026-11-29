@@ -69,6 +69,7 @@ private:
     void update_status();
     void handle_command(const std::string& line);
     void handle_settings(const std::vector<std::string>& tok);
+    void reset_tab_completion();
     void handle_tab();
     void handle_prompt(const std::string& text);
     void run_turn(const std::string& text);       // one user turn + generation
