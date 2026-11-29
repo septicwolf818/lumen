@@ -1492,6 +1492,14 @@ int Agent::run() {
             Terminal::sigint_count.store(0);
         }
 
+        // A completion cycle is valid only across consecutive Tab presses.
+        // Any intervening key invalidates it, even if the user later edits
+        // the input back to the exact same bytes (e.g. add/remove a space).
+        if (ev->key != Key::Tab) {
+            tab_cycle_ = TabCycle{};
+            ui_.clear_hints();
+        }
+
         switch (ev->key) {
             case Key::CtrlQ:
                 running_ = false;
