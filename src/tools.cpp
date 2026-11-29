@@ -462,15 +462,22 @@ ToolResult ToolRunner::write_file(const nlohmann::json& args) {
     auto sp = safe_path(arg);
     if (!sp) return {false, path_denied(arg)};
 
+    // A missing target is the normal case for write_file, not an error.
+    // is_directory()/is_regular_file() set ec to ENOENT on a path that does not
+    // exist yet (libstdc++), so only call them once we know the path exists;
+    // exists(p, ec) clears ec for a missing file. Otherwise a new file in an
+    // existing directory is rejected as "No such file or directory".
     std::error_code ec;
-    if (fs::is_directory(*sp, ec))
-        return {false, "\"" + *sp + "\" is a directory - cannot write a file over it"};
-    if (ec) return {false, "cannot access " + *sp + ": " + ec.message()};
     bool exists = fs::exists(*sp, ec);
     if (ec) return {false, "cannot access " + *sp + ": " + ec.message()};
-    if (exists && !fs::is_regular_file(*sp, ec)) {
+    if (exists) {
+        if (fs::is_directory(*sp, ec))
+            return {false, "\"" + *sp + "\" is a directory - cannot write a file over it"};
         if (ec) return {false, "cannot access " + *sp + ": " + ec.message()};
-        return {false, "not a regular file: " + *sp};
+        if (!fs::is_regular_file(*sp, ec)) {
+            if (ec) return {false, "cannot access " + *sp + ": " + ec.message()};
+            return {false, "not a regular file: " + *sp};
+        }
     }
 
     fs::path p(*sp);
