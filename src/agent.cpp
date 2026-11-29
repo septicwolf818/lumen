@@ -1,4 +1,5 @@
 #include "agent.hpp"
+#include "settings.hpp"
 #include "util.hpp"
 #include <sstream>
 #include <algorithm>
@@ -508,6 +509,7 @@ void Agent::show_help() {
     ui_.append("/compact                          Compact conversation");
     ui_.append("/tools                            List tools");
     ui_.append("/config                           Show config");
+    ui_.append("/settings [KEY [VALUE]]           Show or change config settings");
     ui_.append("/quit                             Exit");
     ui_.append("");
     ui_.append("Keys: Ctrl-C interrupt, Ctrl-L model, Ctrl-N new, Ctrl-S save, Ctrl-Q quit");
@@ -581,6 +583,67 @@ bool Agent::select_model_interactive() {
     }
     ui_.message("Unknown model: " + line, STYLE_RED);
     return false;
+}
+
+void Agent::handle_settings(const std::vector<std::string>& tok) {
+    if (tok.size() == 1) {
+        ui_.append("Settings:", STYLE_BOLD);
+        for (const auto& info : settings::catalog()) {
+            std::string line = std::string(info.key) + " = " +
+                               settings::current_value(cfg_, info.key);
+            if (!settings::editable(info.key)) line += "  (read-only)";
+            ui_.append(line);
+        }
+        ui_.append("Use /settings KEY VALUE to change a value.", STYLE_DIM);
+        return;
+    }
+
+    std::string key = tok[1];
+    for (auto& c : key)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const settings::Info* info = settings::find(key);
+    if (!info) {
+        ui_.message("Unknown setting: " + key, STYLE_RED);
+        return;
+    }
+    if (tok.size() == 2) {
+        ui_.append(key + " = " + settings::current_value(cfg_, key));
+        ui_.append(info->hint, STYLE_DIM);
+        if (!info->values.empty()) {
+            std::string allowed;
+            for (const auto& v : info->values) {
+                if (!allowed.empty()) allowed += "  ";
+                allowed += v;
+            }
+            ui_.append("Allowed: " + allowed);
+        } else if (info->kind == settings::Kind::Number) {
+            ui_.append("Expected: non-negative integer");
+        }
+        return;
+    }
+
+    std::string value;
+    for (size_t i = 2; i < tok.size(); ++i) {
+        if (i > 2) value += " ";
+        value += tok[i];
+    }
+    std::string err;
+    if (!settings::set(cfg_, key, value, &err)) {
+        ui_.message(err, STYLE_RED);
+        return;
+    }
+    cfg_.save();
+    if (key == "markdown") ui_.set_markdown(cfg_.markdown);
+    else if (key == "ollama_url") ollama_->set_base_url(cfg_.ollama_url);
+    else if (key == "model") {
+        session_.model = cfg_.model;
+        reset_ctx_tracking();
+    } else if (key == "context_limit" || key == "compaction_threshold" ||
+               key == "auto_compact") {
+        reset_ctx_tracking();
+    }
+    update_status();
+    ui_.message(key + " = " + settings::current_value(cfg_, key));
 }
 
 void Agent::handle_command(const std::string& line) {
@@ -691,6 +754,8 @@ void Agent::handle_command(const std::string& line) {
         ui_.append("auto_approve_tools=" + std::string(cfg_.auto_approve_tools ? "true" : "false"));
     } else if (cmd == "/config") {
         ui_.append(cfg_.to_json().dump(2));
+    } else if (cmd == "/settings") {
+        handle_settings(tok);
     } else if (cmd == "/reload") {
         cfg_.load();
         session_.model = cfg_.model;

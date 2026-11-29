@@ -4,11 +4,13 @@
 // Pure, header-only logic so it can be unit tested without a TTY.
 
 #include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <vector>
+#include "settings.hpp"
 
 namespace completion {
 
@@ -25,6 +27,7 @@ inline const std::vector<std::string>& command_names() {
         "/compact",
         "/tools",
         "/config",
+        "/settings",
         "/reload",
     };
     return names;
@@ -129,9 +132,10 @@ inline std::vector<std::string> path_candidates(const std::string& word,
 }
 
 // Find the token at `cursor` and its candidates, if completable. Positions:
-// first token (when input starts with '/'), second token of "/session" or
-// "/cd", and the name argument of "/session load|delete|rename". `sessions`
-// supplies candidates for the last case.
+// first token (when input starts with '/'), second token of "/session",
+// "/cd" or "/settings", the name argument of "/session load|delete|rename",
+// and the value argument of "/settings KEY". `sessions` supplies candidates
+// for the session-name case.
 inline Target analyze(const std::string& input, size_t cursor,
                       const std::vector<std::string>& sessions = {}) {
     Target t;
@@ -195,10 +199,26 @@ inline Target analyze(const std::string& input, size_t cursor,
             t.matches = path_candidates(word, true);
             return t;
         }
+        if (detail::ieq(first, "/settings")) {
+            t.valid = true;
+            t.matches = detail::filter(settings::keys(), word);
+            return t;
+        }
     }
     if (idx == 2) {
         std::string first = input.substr(toks[0].start, toks[0].end - toks[0].start);
         std::string second = input.substr(toks[1].start, toks[1].end - toks[1].start);
+        if (detail::ieq(first, "/settings")) {
+            // Only keys with a finite value set can be completed (bools).
+            for (auto& c : second)
+                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            auto vals = settings::values(second);
+            if (!vals.empty()) {
+                t.valid = true;
+                t.matches = detail::filter(vals, word);
+            }
+            return t;
+        }
         if (detail::ieq(first, "/session") &&
             (detail::ieq(second, "load") || detail::ieq(second, "delete") ||
              detail::ieq(second, "rename"))) {

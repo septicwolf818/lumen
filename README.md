@@ -113,12 +113,31 @@ On first run, select a model with `/model` (or `Ctrl-L`).
 /compact              Summarise and compact context
 /tools                List available tools
 /config               Show configuration
+/settings [KEY [VALUE]] Show or change configuration settings
 /quit  /exit          Exit
 ```
 
 `Tab` completes command names, `/session` subcommands, filesystem paths after
-`/cd`, and session names after `/session load|delete|rename`. The first `Tab`
-extends to the common prefix, further presses cycle through the matches.
+`/cd`, session names after `/session load|delete|rename`, `/settings` keys, and
+the `true`/`false` values of boolean settings. The first `Tab` extends to the
+common prefix, further presses cycle through the matches.
+
+### Changing settings live
+
+`/settings` lists every key with its current value. `/settings KEY` shows one
+key's value, its meaning and its allowed values. `/settings KEY VALUE` validates
+the value, writes it to `config.json` and applies it immediately (for example,
+`markdown` changes rendering and `context_limit` restarts context detection).
+
+```text
+/settings show_thinking false
+/settings compaction_threshold 85
+/settings auto_compact true
+```
+
+Boolean keys accept only `true` or `false`; numeric keys accept a non-negative
+integer. `compaction_threshold` is clamped to 10..99. `last_session` is managed
+by lumen and cannot be changed.
 
 When a session still has an auto-generated name and a model is configured,
 lumen names it from the conversation after the first turn: the model's answer is
