@@ -82,8 +82,10 @@ inline std::vector<std::string> filter(const std::vector<std::string>& pool,
 
 // Candidates for a path argument. Returns full replacement tokens; directories
 // keep a trailing '/'. "~/..." resolves via $HOME but stays as typed; hidden
-// entries appear only when the word starts with '.'.
-inline std::vector<std::string> path_candidates(const std::string& word) {
+// entries appear only when the word starts with '.'. With directories_only,
+// files are omitted entirely (used by /cd, which accepts directories only).
+inline std::vector<std::string> path_candidates(const std::string& word,
+                                                bool directories_only = false) {
     namespace fs = std::filesystem;
     std::vector<std::string> out;
     if (word == "~") {
@@ -118,7 +120,9 @@ inline std::vector<std::string> path_candidates(const std::string& word) {
         if (fname[0] == '.' && (name.empty() || name[0] != '.')) continue;
         if (fname.compare(0, name.size(), name) != 0) continue;
         std::error_code tec;
-        out.push_back(dir + fname + (fs::is_directory(it->path(), tec) ? "/" : ""));
+        bool is_dir = fs::is_directory(it->path(), tec);  // follows symlinks
+        if (directories_only && !is_dir) continue;
+        out.push_back(dir + fname + (is_dir ? "/" : ""));
     }
     std::sort(out.begin(), out.end());
     return out;
@@ -187,7 +191,8 @@ inline Target analyze(const std::string& input, size_t cursor,
         }
         if (detail::ieq(first, "/cd")) {
             t.valid = true;
-            t.matches = path_candidates(word);
+            // /cd only accepts directories, so never offer file paths.
+            t.matches = path_candidates(word, true);
             return t;
         }
     }
