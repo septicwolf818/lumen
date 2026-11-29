@@ -23,8 +23,10 @@ dependencies, and a memory footprint that leaves room for the model itself.
   are auto-named from the conversation and listed by last activity.
 - **Streaming responses** with a live spinner and a queue for messages typed
   while the model is still working.
-- **Context management** — automatic compaction near the context limit, with a
-  structured hand-off summary.
+- **Context management** — automatic compaction as soon as Ollama reports that
+  the configured context threshold was reached, even between tool rounds;
+  a structured hand-off summary keeps the work going. Token usage comes only
+  from Ollama (`prompt_eval_count` + `eval_count`), never from an estimate.
 - **Optional Markdown rendering** — headings, lists, quotes, tables, bold/
   italic/code and fenced code blocks with syntax highlighting.
 - **`NO_COLOR` support** — disables all styling when set.
@@ -159,8 +161,8 @@ Paths passed to `/cd` and to tool `path` arguments may start with `~`.
 | `max_tool_output_bytes` | Truncation cap for tool output. |
 | `command_timeout` | Seconds one `execute` command may run before it is killed (0 = no limit). |
 | `max_history_messages` | Recent conversation messages sent per request; the system prompt is additional. |
-| `auto_compact` | Compact automatically near the context limit. |
-| `compaction_threshold` | Percentage of the context window that triggers compaction. |
+| `auto_compact` | Compact automatically when Ollama reports the context limit was reached (after a response finishes, including between tool rounds). |
+| `compaction_threshold` | Percentage of Ollama's reported context usage that triggers compaction. |
 | `context_limit` | Override the detected context window (0 = detect from Ollama). |
 | `last_session` | Session restored on startup. |
 

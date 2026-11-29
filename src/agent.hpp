@@ -56,13 +56,12 @@ private:
     // Title generation: at most one AI naming attempt per session per run.
     bool title_attempted_ = false;
 
-    // Context tracking for the status bar and auto-compaction. ctx_anchor_
-    // tokens are Ollama-reported for the history at ctx_anchor_chars_ bytes;
-    // anything added since is estimated at ~4 chars/token. limit 0 = unknown.
+    // Context tracking for the status bar and auto-compaction. Every count
+    // comes from Ollama (prompt_eval_count + eval_count); no char-based
+    // estimation. ctx_used_ = -1 means nothing reported yet, limit 0 = unknown.
     std::string ctx_model_;      // model the tracking state belongs to
     int ctx_limit_ = 0;          // allocated window (config or /api/ps)
-    int ctx_anchor_ = -1;        // exact tokens at the last reported usage
-    size_t ctx_anchor_chars_ = 0;
+    int ctx_used_ = -1;          // Ollama-reported tokens for the last request
 
     void init_session();
     void update_status();
@@ -78,12 +77,10 @@ private:
     bool select_model_interactive();
     void show_help();
     void do_compact(bool automatic = false);
-    void maybe_auto_compact();                    // threshold check, new turn
-    size_t sent_chars() const;                    // bytes sent, excluding thinking
-    int estimate_ctx_used() const;                // anchor + estimated additions
+    void maybe_auto_compact();                    // threshold check, Ollama counts only
     void refresh_ctx_limit();                     // detect model switch / /api/ps
     void update_ctx_display();                    // push "12.4k/32k (39%)" to UI
-    void reset_ctx_tracking();                    // drop anchor + limit
+    void reset_ctx_tracking();                    // drop counts + limit
     bool save_session(bool notify = true);
     // Rename the current session: save under the new name first, delete the
     // old file only after the save succeeded, roll back the name on failure.

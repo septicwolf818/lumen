@@ -138,18 +138,11 @@ void Agent::update_status() {
     update_ctx_display();
 }
 
-size_t Agent::sent_chars() const {
-    size_t n = 0;
-    for (const auto& j : build_messages()) n += j.dump().size();
-    return n;
-}
-
 void Agent::refresh_ctx_limit() {
     if (ctx_model_ != cfg_.model) {
         ctx_model_ = cfg_.model;
         ctx_limit_ = 0;
-        ctx_anchor_ = -1;
-        ctx_anchor_chars_ = 0;
+        ctx_used_ = -1;  // counts belong to the previous model
     }
     if (ctx_limit_ > 0 || cfg_.model.empty()) return;
     if (cfg_.context_limit > 0) {
@@ -162,33 +155,18 @@ void Agent::refresh_ctx_limit() {
 void Agent::reset_ctx_tracking() {
     ctx_model_.clear();
     ctx_limit_ = 0;
-    ctx_anchor_ = -1;
-    ctx_anchor_chars_ = 0;
-}
-
-// Tokens the next request would use: exact at the anchor (Ollama-reported),
-// estimated at ~4 chars/token for everything added since.
-int Agent::estimate_ctx_used() const {
-    size_t chars = sent_chars();
-    if (ctx_anchor_ >= 0 && chars >= ctx_anchor_chars_)
-        return ctx_anchor_ + static_cast<int>((chars - ctx_anchor_chars_) / 4);
-    return static_cast<int>(chars / 4);
+    ctx_used_ = -1;
 }
 
 void Agent::update_ctx_display() {
-    size_t chars = sent_chars();
-    int used;
-    bool exact = false;
-    if (ctx_anchor_ >= 0 && chars >= ctx_anchor_chars_) {
-        used = ctx_anchor_ + static_cast<int>((chars - ctx_anchor_chars_) / 4);
-        exact = (chars == ctx_anchor_chars_);
-    } else {
-        used = static_cast<int>(chars / 4);
-    }
-    std::string s = (exact ? "" : "~") + util::fmt_tokens(static_cast<size_t>(used));
+    // Only Ollama-reported counts are shown; never a char-based guess.
+    std::string s = ctx_used_ >= 0
+                        ? util::fmt_tokens(static_cast<size_t>(ctx_used_))
+                        : "?";
     if (ctx_limit_ > 0) {
         s += "/" + util::fmt_tokens(static_cast<size_t>(ctx_limit_));
-        s += " (" + std::to_string(used * 100 / ctx_limit_) + "%)";
+        if (ctx_used_ >= 0)
+            s += " (" + std::to_string(ctx_used_ * 100 / ctx_limit_) + "%)";
     }
     ui_.set_context(s);
 }
@@ -803,6 +781,9 @@ void Agent::do_compact(bool automatic) {
         ui_.message("Nothing to compact");
         return;
     }
+    // Also called from a finished response in the middle of a tool round. An
+    // in-flight cancellation must survive a compaction that gets interrupted.
+    const bool in_turn = generating_.load();
     WorkingGuard work(ui_);
 
     size_t before = session_.messages.size();
@@ -865,8 +846,10 @@ void Agent::do_compact(bool automatic) {
            "carry forward its still-relevant details.\n";
 
     // Stream the summary so the user sees what is kept; Ctrl+C-cancellable.
+    // Strictly sequential: this runs only after a response has finished, never
+    // alongside token streaming. Preserve the agent loop's cancel state.
     abort_gen_ = false;
-    cancel_all_ = false;
+    if (!in_turn) cancel_all_ = false;
     Terminal::got_sigint.store(false);
     Terminal::sigint_count.store(0);
     auto should_abort = abort_watcher();
@@ -914,7 +897,7 @@ void Agent::do_compact(bool automatic) {
     if (err == "interrupted" || abort_gen_) {
         ui_.message(tag + " cancelled - conversation unchanged", STYLE_YELLOW);
         abort_gen_ = false;
-        cancel_all_ = false;
+        if (!in_turn) cancel_all_ = false;  // keep Ctrl-C if we are mid-loop
         ui_.redraw();
     } else if (!ok) {
         ui_.message("Compaction failed: " + err, STYLE_RED);
@@ -958,8 +941,7 @@ void Agent::do_compact(bool automatic) {
             }
             session_.messages = kept;
 
-            ctx_anchor_ = -1;  // history changed; window limit still valid
-            ctx_anchor_chars_ = 0;
+            ctx_used_ = -1;  // Ollama's counts no longer describe the new history
             update_ctx_display();
             ui_.message(tag + " done: " + std::to_string(before) + " -> " +
                         std::to_string(kept.size()) + " messages");
@@ -970,14 +952,15 @@ void Agent::do_compact(bool automatic) {
     ui_.redraw();
 }
 
-// Compact before a new message if estimated context has reached the configured
-// percentage of the window, so the next request stays under the limit.
+// Compact as soon as Ollama reports the context has reached the configured
+// percentage of the window. Called after a response has finished (including
+// between tool rounds), never while tokens are streaming. Only Ollama's own
+// counts are used - no character-based estimation.
 void Agent::maybe_auto_compact() {
     if (!cfg_.auto_compact || cfg_.model.empty()) return;
     refresh_ctx_limit();
-    if (ctx_limit_ <= 0) return;
-    int used = estimate_ctx_used();
-    size_t pct = static_cast<size_t>(used) * 100u / static_cast<size_t>(ctx_limit_);
+    if (ctx_limit_ <= 0 || ctx_used_ < 0) return;
+    size_t pct = static_cast<size_t>(ctx_used_) * 100u / static_cast<size_t>(ctx_limit_);
     if (pct < cfg_.compaction_threshold) return;
     // Only compact if messages exist beyond the retained tail, else it would
     // replace nothing and loop every turn.
@@ -987,8 +970,9 @@ void Agent::maybe_auto_compact() {
     for (size_t i = 1; i < from; ++i)
         if (session_.messages[i].role != Role::System) ++droppable;
     if (droppable == 0) return;
-    ui_.message("[auto-compact] context ~" + util::fmt_tokens(static_cast<size_t>(used)) +
-                "/" + util::fmt_tokens(static_cast<size_t>(ctx_limit_)) + " (" +
+    ui_.message("[auto-compact] context " +
+                util::fmt_tokens(static_cast<size_t>(ctx_used_)) + "/" +
+                util::fmt_tokens(static_cast<size_t>(ctx_limit_)) + " (" +
                 std::to_string(pct) + "%) >= threshold " +
                 std::to_string(cfg_.compaction_threshold) + "%");
     do_compact(true);
@@ -1235,13 +1219,11 @@ void Agent::run_generation() {
         return;
     }
 
-    // Anchor Ollama's exact token counts to the history just sent (the
-    // response is not yet in the session).
+    // Exact context occupancy from Ollama: the tokens it evaluated for this
+    // request plus the tokens it generated. No char/token approximation.
     if (usage.prompt_eval >= 0) {
-        ctx_anchor_ = usage.prompt_eval + (usage.eval > 0 ? usage.eval : 0);
-        ctx_anchor_chars_ = sent_chars();
+        ctx_used_ = usage.prompt_eval + (usage.eval > 0 ? usage.eval : 0);
         if (ctx_limit_ <= 0) refresh_ctx_limit();  // model is loaded now
-        update_ctx_display();
     }
 
     Message asst;
@@ -1263,7 +1245,11 @@ void Agent::run_generation() {
 
     if (!cancel_all_ && !asst.tool_calls.is_null() && asst.tool_calls.is_array() &&
         !asst.tool_calls.empty()) {
-        process_tool_calls(final_msg);
+        process_tool_calls(final_msg);  // compaction between rounds, after results
+    } else {
+        // This response is finished and no tools are pending: compact right
+        // away at threshold instead of waiting for the next user message.
+        maybe_auto_compact();
     }
 
     generating_ = false;
@@ -1331,6 +1317,12 @@ void Agent::process_tool_calls(const nlohmann::json& assistant_msg) {
         save_session(false);
     }
 
+    if (cancel_all_ || !running_ || Terminal::got_sigterm.load()) return;
+
+    // Mid-loop compaction: the response and its tool results are complete, so
+    // the model is idle. Compact at threshold here, then continue the loop
+    // exactly as before with the (possibly compacted) history.
+    maybe_auto_compact();
     if (cancel_all_ || !running_ || Terminal::got_sigterm.load()) return;
 
     ui_.append("Agent:", STYLE_BOLD | STYLE_CYAN);  // continue with the results
