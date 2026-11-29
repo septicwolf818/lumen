@@ -779,13 +779,6 @@ void replace_token(UI& ui, size_t start, size_t end, const std::string& repl) {
     ui.set_input(in.substr(0, start) + repl + in.substr(end), start + repl.size());
 }
 
-bool contains(const std::vector<std::string>& v, const std::string& s) {
-    for (const auto& x : v) {
-        if (x == s) return true;
-    }
-    return false;
-}
-
 }  // namespace
 
 // Tab completion: first press extends to the longest common prefix and lists
@@ -797,20 +790,16 @@ void Agent::handle_tab() {
         ui_.clear_hints();
         return;
     }
-    if (t.matches.empty()) {
-        ui_.clear_hints();
-        term_.write("\a");  // no match: bell
-        return;
-    }
     std::string word = in.substr(t.start, t.end - t.start);
 
     // Keep cycling only within the same completion context. Without the
     // context check, a stale cycle from another command at the same offset
     // (e.g. "/cd " after "/settings ") would reuse the wrong candidates.
     std::string context = in.substr(0, t.start);
-    if (tab_cycle_.active && tab_cycle_.start == t.start &&
-        tab_cycle_.context == context &&
-        (word == tab_cycle_.token || contains(tab_cycle_.matches, word))) {
+    if (tab_cycle_.active &&
+        completion::continues_cycle(in, t.start, tab_cycle_.start, context,
+                                    tab_cycle_.context, tab_cycle_.input, word,
+                                    tab_cycle_.token, tab_cycle_.matches)) {
         if (tab_cycle_.started) {
             tab_cycle_.idx = (tab_cycle_.idx + 1) % tab_cycle_.matches.size();
         } else {
@@ -818,12 +807,19 @@ void Agent::handle_tab() {
             tab_cycle_.idx = 0;
         }
         replace_token(ui_, t.start, t.end, tab_cycle_.matches[tab_cycle_.idx]);
+        tab_cycle_.input = ui_.input_buf();
         if (tab_cycle_.matches.size() > 1)
             ui_.set_hints(tab_cycle_.matches, tab_cycle_.idx);
         return;
     }
 
     // Fresh completion.
+    if (t.matches.empty()) {
+        tab_cycle_ = TabCycle{};
+        ui_.clear_hints();
+        term_.write("\a");  // no match: bell
+        return;
+    }
     if (t.matches.size() == 1) {
         tab_cycle_ = TabCycle{};
         ui_.clear_hints();
@@ -847,6 +843,7 @@ void Agent::handle_tab() {
     // the candidates; inserting a common prefix like "." would pre-empt them.
     if (!common.empty() && !word.empty())
         replace_token(ui_, t.start, t.end, common);
+    tab_cycle_.input = ui_.input_buf();
 
     // Replace (never append to) the hint list so old candidates do not linger.
     ui_.set_hints(t.matches, 0);

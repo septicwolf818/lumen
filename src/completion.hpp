@@ -83,6 +83,24 @@ inline std::vector<std::string> filter(const std::vector<std::string>& pool,
 
 }  // namespace detail
 
+// A cycle may continue only if the input still exactly matches the text last
+// produced by completion. This prevents manually typing an old candidate from
+// reusing stale matches, while allowing a selected directory to have no
+// completions of its own.
+inline bool continues_cycle(const std::string& input, size_t start,
+                            size_t expected_start, const std::string& context,
+                            const std::string& expected_context,
+                            const std::string& previous_input,
+                            const std::string& word,
+                            const std::string& token,
+                            const std::vector<std::string>& matches) {
+    return input == previous_input && start == expected_start &&
+           context == expected_context && start <= input.size() &&
+           input.compare(0, start, context) == 0 &&
+           (word == token ||
+            std::find(matches.begin(), matches.end(), word) != matches.end());
+}
+
 // Candidates for a path argument. Returns full replacement tokens; directories
 // keep a trailing '/'. "~/..." resolves via $HOME but stays as typed; hidden
 // entries appear only when the word starts with '.'. With directories_only,

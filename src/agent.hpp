@@ -39,6 +39,7 @@ private:
         bool active = false;
         size_t start = 0;
         std::string context;                // input before the token, guards stale cycles
+        std::string input;                  // exact input after our last completion edit
         std::string token;                  // token written by the first Tab
         std::vector<std::string> matches;
         size_t idx = 0;
