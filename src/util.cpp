@@ -5,6 +5,7 @@
 #include <sstream>
 #include <algorithm>
 #include <fstream>
+#include <cstring>
 #include <unistd.h>
 #include <pwd.h>
 #include <cwchar>
@@ -43,37 +44,84 @@ bool ensure_dir(const std::string& path) {
     return !ec;
 }
 
-bool write_file_atomic(const std::string& path, const std::string& data) {
-    std::string tmp = path + ".tmp.XXXXXX";
+bool write_file_atomic(const std::string& path, const std::string& data,
+                       std::string* error) {
+    if (error) error->clear();
+    fs::path target(path);
+    fs::path temp_dir = target.parent_path();
+    if (temp_dir.empty()) temp_dir = ".";
+    // Keep the temporary basename short. Appending a suffix to the target
+    // basename can exceed NAME_MAX even when the requested target is valid.
+    std::string tmp = (temp_dir / ".lumen-tmp-XXXXXX").string();
     std::vector<char> name(tmp.begin(), tmp.end());
     name.push_back('\0');
     int fd = ::mkstemp(name.data());
-    if (fd < 0) return false;
+    if (fd < 0) {
+        int e = errno ? errno : EIO;
+        if (error) *error = "create temporary file: " + std::string(std::strerror(e));
+        return false;
+    }
     tmp.assign(name.data());
 
+    const char* failed_operation = nullptr;
+    int failure_errno = 0;
     struct stat st{};
     mode_t mode = 0;
     if (::stat(path.c_str(), &st) == 0) {
         mode = st.st_mode & 07777;
-    } else {
+    } else if (errno == ENOENT) {
         mode_t mask = ::umask(0);
         ::umask(mask);
         mode = static_cast<mode_t>(0666 & ~mask);
+    } else {
+        failed_operation = "inspect destination file permissions";
+        failure_errno = errno ? errno : EIO;
     }
 
-    bool ok = ::fchmod(fd, mode) == 0;
+    bool ok = failed_operation == nullptr;
+    if (ok && ::fchmod(fd, mode) != 0) {
+        ok = false;
+        failed_operation = "set file permissions";
+        failure_errno = errno ? errno : EIO;
+    }
     size_t off = 0;
     while (ok && off < data.size()) {
         ssize_t n = ::write(fd, data.data() + off, data.size() - off);
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) { ok = false; break; }
+        if (n <= 0) {
+            ok = false;
+            failed_operation = "write file contents";
+            failure_errno = n < 0 && errno ? errno : EIO;
+            break;
+        }
         off += static_cast<size_t>(n);
     }
-    if (ok && ::fsync(fd) != 0) ok = false;
-    if (::close(fd) != 0) ok = false;
+    if (ok && ::fsync(fd) != 0) {
+        ok = false;
+        failed_operation = "sync file contents";
+        failure_errno = errno ? errno : EIO;
+    }
+    if (::close(fd) != 0 && ok) {
+        ok = false;
+        failed_operation = "close temporary file";
+        failure_errno = errno ? errno : EIO;
+    }
 
-    if (ok && ::rename(tmp.c_str(), path.c_str()) == 0) return true;
-    ::unlink(tmp.c_str());
+    if (ok) {
+        if (::rename(tmp.c_str(), path.c_str()) == 0) return true;
+        failed_operation = "rename temporary file into place";
+        failure_errno = errno ? errno : EIO;
+    }
+    int cleanup_errno = 0;
+    if (::unlink(tmp.c_str()) != 0 && errno != ENOENT)
+        cleanup_errno = errno ? errno : EIO;
+    if (error) {
+        *error = std::string(failed_operation ? failed_operation : "write file") +
+                 ": " + std::strerror(failure_errno ? failure_errno : EIO);
+        if (cleanup_errno)
+            *error += "; remove temporary file: " +
+                      std::string(std::strerror(cleanup_errno));
+    }
     return false;
 }
 

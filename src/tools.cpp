@@ -463,19 +463,23 @@ ToolResult ToolRunner::write_file(const nlohmann::json& args) {
     if (!sp) return {false, path_denied(arg)};
 
     // A missing target is the normal case for write_file, not an error.
-    // is_directory()/is_regular_file() set ec to ENOENT on a path that does not
-    // exist yet (libstdc++), so only call them once we know the path exists;
-    // exists(p, ec) clears ec for a missing file. Otherwise a new file in an
-    // existing directory is rejected as "No such file or directory".
+    // Some filesystem implementations set ec=ENOENT when status() reports
+    // not_found. Treat that one status as absence, but retain other errors.
     std::error_code ec;
-    bool exists = fs::exists(*sp, ec);
+    fs::file_status target_status = fs::status(*sp, ec);
+    bool exists = fs::exists(target_status);
+    // status() reports a missing path as not_found and may also set ENOENT.
+    // Treat only that condition as the expected "new file" case; errors such
+    // as permission_denied or not_a_directory remain actionable failures.
+    if (ec == std::errc::no_such_file_or_directory) {
+        ec.clear();
+        exists = false;
+    }
     if (ec) return {false, "cannot access " + *sp + ": " + ec.message()};
     if (exists) {
-        if (fs::is_directory(*sp, ec))
+        if (fs::is_directory(target_status))
             return {false, "\"" + *sp + "\" is a directory - cannot write a file over it"};
-        if (ec) return {false, "cannot access " + *sp + ": " + ec.message()};
-        if (!fs::is_regular_file(*sp, ec)) {
-            if (ec) return {false, "cannot access " + *sp + ": " + ec.message()};
+        if (!fs::is_regular_file(target_status)) {
             return {false, "not a regular file: " + *sp};
         }
     }
@@ -487,8 +491,9 @@ ToolResult ToolRunner::write_file(const nlohmann::json& args) {
             return {false, "cannot create parent directories for " + *sp + ": " + ec.message()};
     }
 
-    if (!util::write_file_atomic(*sp, content))
-        return {false, "cannot write " + *sp};
+    std::string write_error;
+    if (!util::write_file_atomic(*sp, content, &write_error))
+        return {false, "cannot write " + *sp + ": " + write_error};
     return {true, "Wrote " + *sp + " (" + std::to_string(content.size()) + " bytes)"};
 }
 
@@ -539,8 +544,9 @@ ToolResult ToolRunner::edit_file(const nlohmann::json& args) {
     if (content.size() > cfg_.max_file_bytes)
         return {false, "edited content exceeds max_file_bytes (" +
                            std::to_string(cfg_.max_file_bytes) + " bytes)"};
-    if (!util::write_file_atomic(*sp, content))
-        return {false, "cannot write " + *sp};
+    std::string write_error;
+    if (!util::write_file_atomic(*sp, content, &write_error))
+        return {false, "cannot write " + *sp + ": " + write_error};
     return {true, "Edited " + *sp};
 }
 

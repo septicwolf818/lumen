@@ -20,7 +20,9 @@ std::string sessions_dir();
 bool ensure_dir(const std::string& path);
 
 // Write via temp file + rename so a crash cannot leave a truncated file.
-bool write_file_atomic(const std::string& path, const std::string& data);
+// On failure, optionally describe the operation and OS error.
+bool write_file_atomic(const std::string& path, const std::string& data,
+                       std::string* error = nullptr);
 
 std::string now_iso8601();
 std::string trim(const std::string& s);

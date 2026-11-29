@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.14)
 project(lumen VERSION 0.1.0 LANGUAGES CXX)
 
+include(CTest)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -57,6 +59,20 @@ target_link_libraries(lumen PRIVATE
     Threads::Threads
     nlohmann_json
 )
+
+if(BUILD_TESTING)
+    add_executable(lumen_tools_test
+        tests/tools_test.cpp
+        src/tools.cpp
+        src/util.cpp
+    )
+    target_include_directories(lumen_tools_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+    )
+    target_link_libraries(lumen_tools_test PRIVATE nlohmann_json)
+    add_test(NAME lumen_tools_test COMMAND lumen_tools_test)
+endif()
 
 # Warnings
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
