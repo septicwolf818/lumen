@@ -45,6 +45,13 @@ public:
         OllamaUsage* usage = nullptr
     );
 
+    // Load a local model with a tiny, thinking-off request so /api/ps can
+    // report its allocated context window before the first real prompt.
+    // should_abort is polled while waiting (e.g. typed user input).
+    bool warmup(const std::string& model,
+                std::function<bool()> should_abort = nullptr,
+                std::string* err = nullptr);
+
     // Allocated context length of the running model (GET /api/ps); 0 if unknown.
     int context_length(const std::string& model);
 

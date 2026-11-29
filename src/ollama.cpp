@@ -213,6 +213,111 @@ std::optional<std::vector<OllamaModel>> OllamaClient::list_models(std::string* e
     }
 }
 
+bool OllamaClient::warmup(const std::string& model,
+                          std::function<bool()> should_abort,
+                          std::string* err) {
+    if (model.empty()) {
+        if (err) *err = "no model selected";
+        return false;
+    }
+    CURL* curl = curl_easy_init();
+    if (!curl) {
+        if (err) *err = "curl init failed";
+        return false;
+    }
+    curl_slist* headers = nullptr;
+    headers = curl_slist_append(headers, "Content-Type: application/json");
+
+    // One token, no reasoning: just enough to load the model into Ollama so
+    // /api/ps can report its context window. Output is deliberately discarded.
+    nlohmann::json req = {
+        {"model", model},
+        {"messages", nlohmann::json::array({{{"role", "user"}, {"content", "hi"}}})},
+        {"stream", false},
+        {"think", false},
+        {"options", {{"num_predict", 1}}}
+    };
+    std::string payload = req.dump();
+    std::string body;
+    curl_easy_setopt(curl, CURLOPT_URL, (base_url_ + "/api/chat").c_str());
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, payload.c_str());
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 90L);  // bounded, but generous for a cold load
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5L);
+
+    CURLM* multi = curl_multi_init();
+    if (!multi) {
+        curl_slist_free_all(headers);
+        curl_easy_cleanup(curl);
+        if (err) *err = "curl multi init failed";
+        return false;
+    }
+    curl_multi_add_handle(multi, curl);
+
+    // Poll for cancellation between 50 ms waits, so a typed message or Ctrl-C
+    // stops the warmup instead of leaving the user stuck behind it.
+    int still_running = 1;
+    CURLMcode mc = curl_multi_perform(multi, &still_running);
+    bool aborted = false;
+    while (still_running > 0 && mc == CURLM_OK) {
+        if (should_abort && should_abort()) {
+            aborted = true;
+            break;
+        }
+        int numfds = 0;
+        mc = curl_multi_wait(multi, nullptr, 0, 50, &numfds);
+        if (mc != CURLM_OK) break;
+        mc = curl_multi_perform(multi, &still_running);
+    }
+
+    CURLcode rc = CURLE_OK;
+    int msgs_left = 0;
+    while (CURLMsg* msg = curl_multi_info_read(multi, &msgs_left)) {
+        if (msg->msg == CURLMSG_DONE && msg->easy_handle == curl)
+            rc = msg->data.result;
+    }
+    curl_multi_remove_handle(multi, curl);
+    curl_multi_cleanup(multi);
+    curl_slist_free_all(headers);
+
+    long http = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http);
+    curl_easy_cleanup(curl);
+
+    if (aborted) {
+        if (err) *err = "interrupted";
+        return false;
+    }
+    if (mc != CURLM_OK) {
+        if (err) *err = std::string("curl multi failed: ") + curl_multi_strerror(mc);
+        return false;
+    }
+    if (rc != CURLE_OK) {
+        if (err) *err = std::string("Ollama warmup failed: ") + curl_easy_strerror(rc);
+        return false;
+    }
+    if (http != 200) {
+        if (err) *err = "Ollama warmup HTTP " + std::to_string(http);
+        return false;
+    }
+    try {
+        auto j = nlohmann::json::parse(body);
+        if (j.contains("error")) {
+            if (err) {
+                *err = j["error"].is_string() ? j["error"].get<std::string>()
+                                              : j["error"].dump();
+            }
+            return false;
+        }
+    } catch (...) {
+        // Response body is only parsed for an error; a non-JSON success still
+        // means the model answered and is loaded.
+    }
+    return true;
+}
+
 int OllamaClient::context_length(const std::string& model) {
     if (model.empty()) return 0;
     CURL* curl = curl_easy_init();

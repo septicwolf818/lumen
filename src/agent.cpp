@@ -1365,6 +1365,19 @@ void Agent::process_tool_calls(const nlohmann::json& assistant_msg) {
 int Agent::run() {
     ui_.set_markdown(cfg_.markdown);
     init_session();
+    // Local Ollama: load the configured model once so /api/ps can report the
+    // window before the first prompt. Type anything to skip the wait.
+    if (!cfg_.model.empty() && ctx_limit_ <= 0) {
+        ui_.append("Warming up " + cfg_.model + "... (type to skip)", STYLE_DIM);
+        ui_.redraw();
+        auto watch = abort_watcher();  // signal/keys/input pump, reused as-is
+        auto warmup_abort = [this, watch]() -> bool {
+            return watch() || !queue_.empty();  // a typed message skips warmup
+        };
+        std::string err;
+        if (!ollama_->warmup(cfg_.model, warmup_abort, &err) && err != "interrupted")
+            ui_.message("[ctx] warmup failed: " + err, STYLE_YELLOW);
+    }
     update_status();
     if (cfg_.model.empty()) {
         ui_.append("Welcome to lumen. Select a model with /model or Ctrl-L.", 1);
