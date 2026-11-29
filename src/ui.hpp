@@ -115,6 +115,14 @@ public:
     // Append a styled line to the scrollback (e.g. a transient notice)
     void message(const std::string& msg, int style = STYLE_DIM);
 
+    // Transient tab-completion hints, overlaid on the bottom viewport rows.
+    // Each call replaces the previous set, and an empty list clears them.
+    void set_hints(const std::vector<std::string>& hints, size_t selected = 0) {
+        hints_ = hints;
+        hint_selected_ = std::min(selected, hints_.empty() ? 0 : hints_.size() - 1);
+    }
+    void clear_hints() { hints_.clear(); hint_selected_ = 0; }
+
     // Queued messages waiting for the current response to finish
     void set_queue(size_t n) { queue_count_ = n; }
 
@@ -146,6 +154,8 @@ private:
     size_t stream_base_ = 0;  // index of the line begin_stream() opened
     uint64_t stream_last_render_ms_ = 0;
     size_t queue_count_ = 0;
+    std::vector<std::string> hints_;  // current completion candidates (overlay)
+    size_t hint_selected_ = 0;        // active candidate, kept visible in the panel
     int working_depth_ = 0;      // nested set_working() frames
     int spinner_frame_ = 0;      // index into "|/-\"
     uint64_t spinner_last_ms_ = 0;

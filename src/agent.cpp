@@ -793,8 +793,12 @@ bool contains(const std::vector<std::string>& v, const std::string& s) {
 void Agent::handle_tab() {
     std::string in = ui_.input_buf();
     auto t = completion::analyze(in, ui_.cursor(), Session::list());
-    if (!t.valid) return;
+    if (!t.valid) {
+        ui_.clear_hints();
+        return;
+    }
     if (t.matches.empty()) {
+        ui_.clear_hints();
         term_.write("\a");  // no match: bell
         return;
     }
@@ -810,12 +814,15 @@ void Agent::handle_tab() {
             tab_cycle_.idx = 0;
         }
         replace_token(ui_, t.start, t.end, tab_cycle_.matches[tab_cycle_.idx]);
+        if (tab_cycle_.matches.size() > 1)
+            ui_.set_hints(tab_cycle_.matches, tab_cycle_.idx);
         return;
     }
 
     // Fresh completion.
     if (t.matches.size() == 1) {
         tab_cycle_ = TabCycle{};
+        ui_.clear_hints();
         bool at_end = (t.end == in.size());
         bool opens_dir = t.matches[0].back() == '/';  // dir: no trailing space
         replace_token(ui_, t.start, t.end, t.matches[0] + (at_end && !opens_dir ? " " : ""));
@@ -833,12 +840,8 @@ void Agent::handle_tab() {
     tab_cycle_.started = false;
     if (!common.empty()) replace_token(ui_, t.start, t.end, common);
 
-    std::string list;
-    for (size_t i = 0; i < t.matches.size(); ++i) {
-        if (i) list += "  ";
-        list += t.matches[i];
-    }
-    ui_.append(list, 1);
+    // Replace (never append to) the hint list so old candidates do not linger.
+    ui_.set_hints(t.matches, 0);
 }
 
 void Agent::do_compact(bool automatic) {
@@ -1513,6 +1516,7 @@ int Agent::run() {
                 break;
             case Key::Enter: {
                 std::string line = util::trim(ui_.input_buf());
+                ui_.clear_hints();
                 ui_.push_history(line);
                 ui_.set_input("");
                 if (line.empty()) {
@@ -1574,6 +1578,7 @@ int Agent::run() {
                 }
                 break;
             case Key::Escape:
+                ui_.clear_hints();
                 ui_.set_input("");
                 ui_.redraw();
                 break;

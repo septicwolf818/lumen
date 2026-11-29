@@ -120,7 +120,11 @@ On first run, select a model with `/model` (or `Ctrl-L`).
 `Tab` completes command names, `/session` subcommands, filesystem paths after
 `/cd`, session names after `/session load|delete|rename`, `/settings` keys, and
 the `true`/`false` values of boolean settings. The first `Tab` extends to the
-common prefix, further presses cycle through the matches.
+common prefix, further presses cycle through the matches. Matches appear in a
+small panel above the input, like the `ask` popup: a new completion replaces the
+previous list instead of accumulating hints, the list is truncated to fit the
+screen, and the highlighted entry follows the cycling. `Esc` or `Enter` clears
+the panel.
 
 ### Changing settings live
 

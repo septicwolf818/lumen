@@ -1,5 +1,6 @@
 #include "ui.hpp"
 #include "markdown.hpp"
+#include "popup.hpp"
 #include "util.hpp"
 #include <algorithm>
 
@@ -162,6 +163,46 @@ std::string sanitize_text(const std::string& in) {
         i += len;
     }
     return out;
+}
+
+// Shared popup painting: one display line per item, no control characters.
+std::string flatten_text(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size();) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c == '\n' || c == '\r' || c == '\t') {
+            out.push_back(' ');
+            ++i;
+            continue;
+        }
+        if (c < 0x20 || c == 0x7F) {
+            ++i;
+            continue;
+        }
+        size_t len = utf8_seq_len(c);
+        if (i + len > s.size()) len = 1;
+        out.append(s, i, len);
+        i += len;
+    }
+    return out;
+}
+
+std::string fit_popup_text(const std::string& s, int cols) {
+    std::string text = flatten_text(s);
+    size_t avail = static_cast<size_t>(std::max(4, cols - 4));
+    if (utf8_len(text) > avail)
+        text = utf8_prefix(text, avail > 3 ? avail - 3 : 0) + "...";
+    return text;
+}
+
+void paint_popup_rule(Terminal& term, int row, int cols, const std::string& label) {
+    term.move_cursor(row, 1);
+    term.clear_line();
+    std::string top = "[ " + label + " ]-";
+    if (top.size() < static_cast<size_t>(cols))
+        top += std::string(static_cast<size_t>(cols) - top.size(), '-');
+    write_styled(term, STYLE_DIM, utf8_prefix(top, static_cast<size_t>(cols)));
 }
 
 int map_md_style(int st, bool dim = false) {
@@ -704,12 +745,44 @@ void UI::draw_viewport() {
         }
     }
 
+    // Completion hints use the same bottom-anchored panel as the ask tool:
+    // transient, truncated to fit, and replaced wholesale on each completion.
+    if (!hints_.empty()) {
+        int cols = std::max(10, term_.cols());
+        auto L = popup::layout(term_.rows(), hints_.size(), hint_selected_);
+        paint_popup_rule(term_, L.top, cols, "complete");
+        for (size_t i = 0; i < L.vis; ++i) {
+            int row = L.top + 1 + static_cast<int>(i);
+            term_.move_cursor(row, 1);
+            term_.clear_line();
+            size_t idx = L.start + i;
+            std::string text = fit_popup_text(hints_[idx], cols);
+            write_styled(term_, static_cast<int>(idx == hint_selected_
+                                                    ? (STYLE_REVERSE | STYLE_BOLD)
+                                                    : STYLE_DIM),
+                         (idx == hint_selected_ ? "> " : "  ") + text);
+        }
+        int hint_row = L.top + 1 + static_cast<int>(L.vis);
+        term_.move_cursor(hint_row, 1);
+        term_.clear_line();
+        std::string hint = "Tab: cycle  Esc: clear";
+        if (hints_.size() > L.vis)
+            hint += "  (" + std::to_string(L.start + 1) + "/" +
+                    std::to_string(hints_.size()) + ")";
+        write_styled(term_, STYLE_DIM,
+                     utf8_prefix(hint, static_cast<size_t>(cols)));
+    }
+
     term_.move_cursor(term_.rows() - 1, 1);  // separator / scroll / spinner
     term_.clear_line();
     std::string ind;
     if (working_depth_ > 0) {
         static const char kFrames[] = "|/-\\";
         ind = std::string(1, kFrames[spinner_frame_]);
+    }
+    if (!hints_.empty()) {
+        if (!ind.empty()) ind += "  ";
+        ind += "[Tab: complete]";
     }
     if (scroll_offset_ > 0) {
         if (!ind.empty()) ind += "  ";
@@ -816,30 +889,6 @@ std::optional<std::string> UI::ask_question(InputReader& in,
     if (opts.empty() || opts.back() != kCustomLabel) opts.push_back(kCustomLabel);
     const size_t custom_idx = opts.size() - 1;
 
-    // Flatten to a single display line: newlines/tabs become spaces, other
-    // controls are dropped, UTF-8 sequences preserved.
-    auto flatten = [](const std::string& s) {
-        std::string out;
-        out.reserve(s.size());
-        for (size_t i = 0; i < s.size();) {
-            unsigned char c = static_cast<unsigned char>(s[i]);
-            if (c == '\n' || c == '\r' || c == '\t') {
-                out.push_back(' ');
-                ++i;
-                continue;
-            }
-            if (c < 0x20 || c == 0x7F) {
-                ++i;
-                continue;
-            }
-            size_t len = utf8_seq_len(c);
-            if (i + len > s.size()) len = 1;
-            out.append(s, i, len);
-            i += len;
-        }
-        return out;
-    };
-
     // Preserve any half-typed main input across the popup.
     std::string saved_input = input_;
     size_t saved_cursor = cursor_;
@@ -930,10 +979,7 @@ std::optional<std::string> UI::ask_question(InputReader& in,
         term_.clear_line();
         bool is_sel = (idx == sel);
         std::string prefix = is_sel ? "> " : "  ";
-        std::string text = flatten(opts[idx]);
-        size_t avail = static_cast<size_t>(std::max(4, cols - 4));
-        if (utf8_len(text) > avail)
-            text = utf8_prefix(text, avail > 3 ? avail - 3 : 0) + "...";
+        std::string text = fit_popup_text(opts[idx], cols);
         write_styled(term_, is_sel ? (STYLE_REVERSE | STYLE_BOLD) : STYLE_NORMAL,
                      prefix + text);
     };
@@ -990,12 +1036,7 @@ std::optional<std::string> UI::ask_question(InputReader& in,
         int rows = std::max(8, term_.rows());
         term_.hide_cursor();
         int r = L.top;
-        term_.move_cursor(r, 1);
-        term_.clear_line();
-        std::string top = "[ ask ]-";
-        if (top.size() < static_cast<size_t>(cols))
-            top += std::string(static_cast<size_t>(cols) - top.size(), '-');
-        write_styled(term_, STYLE_DIM, utf8_prefix(top, static_cast<size_t>(cols)));
+        paint_popup_rule(term_, r, cols, "ask");
         ++r;
         for (const auto& ql : L.qlines) {
             if (r > rows) break;
