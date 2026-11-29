@@ -168,6 +168,24 @@ inline Target analyze(const std::string& input, size_t cursor,
     if (input.empty() || input[0] != '/') return t;
     if (cursor > input.size()) cursor = input.size();
 
+    // /cd treats the entire remainder as one path (including spaces), unlike
+    // the other slash commands whose arguments are whitespace-separated.
+    // Complete only at the end of that remainder; replacing a prefix in the
+    // middle of a path containing spaces would otherwise lose its suffix.
+    size_t command_end = input.find(' ');
+    if (command_end != std::string::npos &&
+        detail::ieq(input.substr(0, command_end), "/cd")) {
+        size_t path_start = command_end;
+        while (path_start < input.size() && input[path_start] == ' ')
+            ++path_start;
+        if (cursor != input.size()) return t;
+        t.valid = true;
+        t.start = path_start;
+        t.end = input.size();
+        t.matches = path_candidates(input.substr(path_start), true);
+        return t;
+    }
+
     // Collect tokens (offsets) separated by single spaces.
     struct Tok { size_t start; size_t end; };
     std::vector<Tok> toks;

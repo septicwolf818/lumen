@@ -122,9 +122,11 @@ On first run, select a model with `/model` (or `Ctrl-L`).
 the `true`/`false` values of boolean settings. The first `Tab` extends to the
 common prefix, further presses cycle through the matches. Matches appear in a
 small panel above the input, like the `ask` popup: a new completion replaces the
-previous list instead of accumulating hints, the list is truncated to fit the
-screen, and the highlighted entry follows the cycling. `Esc` or `Enter` clears
-the panel.
+previous list instead of accumulating hints. Long lists scroll as Tab cycles
+through every candidate, with the highlighted entry kept visible; long labels
+are shortened to fit the terminal width. `/cd` completion treats the whole path
+remainder as one argument, so directory names may contain spaces. `Esc` or
+`Enter` clears the panel.
 
 ### Changing settings live
 
