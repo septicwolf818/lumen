@@ -804,8 +804,12 @@ void Agent::handle_tab() {
     }
     std::string word = in.substr(t.start, t.end - t.start);
 
-    // Keep cycling while the token is still the one we completed.
+    // Keep cycling only within the same completion context. Without the
+    // context check, a stale cycle from another command at the same offset
+    // (e.g. "/cd " after "/settings ") would reuse the wrong candidates.
+    std::string context = in.substr(0, t.start);
     if (tab_cycle_.active && tab_cycle_.start == t.start &&
+        tab_cycle_.context == context &&
         (word == tab_cycle_.token || contains(tab_cycle_.matches, word))) {
         if (tab_cycle_.started) {
             tab_cycle_.idx = (tab_cycle_.idx + 1) % tab_cycle_.matches.size();
@@ -832,9 +836,10 @@ void Agent::handle_tab() {
     std::string common = completion::common_prefix(t.matches);
     tab_cycle_.active = true;
     tab_cycle_.start = t.start;
-    // Path candidates may share no prefix: anchor cycling on the typed word
-    // rather than an empty common prefix, and never clear the token.
-    tab_cycle_.token = common.empty() ? word : common;
+    tab_cycle_.context = context;
+    // Path candidates may share no prefix, and an empty word ("/cd ") must
+    // stay empty: anchor cycling on what is actually in the input.
+    tab_cycle_.token = (common.empty() || word.empty()) ? word : common;
     tab_cycle_.matches = t.matches;
     tab_cycle_.idx = 0;
     tab_cycle_.started = false;
