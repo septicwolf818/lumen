@@ -22,7 +22,7 @@ enum Style : int {
     BOLD          = 1 << 0,
     ITALIC        = 1 << 1,
     STRIKE        = 1 << 2,
-    CODE          = 1 << 3,   // inline code
+    CODE          = 1 << 3,   // inline code (language-tagged spans also carry CODE_BLOCK)
     CODE_BLOCK    = 1 << 4,
     HEADING       = 1 << 5,
     LINK          = 1 << 6,

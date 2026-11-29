@@ -721,7 +721,9 @@ void render_inlines(const std::vector<Inline>& in, WrapState& s, int style) {
                         std::string line = (nl == npos) ? rest.substr(start)
                                                         : rest.substr(start, nl - start);
                         for (const auto& sp : highlight(line, x.lang, in_block))
-                            put_text(s, sp.text, sp.style);
+                            // Keep the inline-code marker alongside the syntax
+                            // class: the UI uses it to render thinking as cyan.
+                            put_text(s, sp.text, sp.style | CODE);
                         if (nl == npos) break;
                         s.newline();
                         start = nl + 1;

@@ -228,9 +228,11 @@ Blocks are rendered as they stream: a fenced code block is highlighted from the
 moment it opens, and the layout never jumps when the fence later closes. Model
 reasoning ("thinking") keeps the same syntax colours but reads recessed: bold
 and reverse (inline-code background) are dropped and plain text is dimmed (SGR
-faint cannot be combined with a colour on the Linux console). Rendering uses
-only attributes the Linux console supports — no italics and no clickable
-hyperlinks.
+faint cannot be combined with a colour on the Linux console). In thinking,
+inline code is always cyan — including language-tagged spans, which otherwise
+pick up syntax colours such as yellow.
+Rendering uses only attributes the Linux console supports — no italics and no
+clickable hyperlinks.
 
 Output uses only bold, dim, underline, reverse and the 8 basic colours. Set
 `NO_COLOR` (non-empty) to disable all styling:
