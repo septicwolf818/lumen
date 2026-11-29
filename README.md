@@ -139,6 +139,7 @@ Paths passed to `/cd` and to tool `path` arguments may start with `~`.
   "auto_approve_tools": false,
   "allow_path_escape": false,
   "markdown": false,
+  "show_thinking": true,
   "max_file_bytes": 262144,
   "max_tool_output_bytes": 65536,
   "command_timeout": 120,
@@ -157,6 +158,7 @@ Paths passed to `/cd` and to tool `path` arguments may start with `~`.
 | `auto_approve_tools` | Skip the `y/N` prompt for destructive tools. |
 | `allow_path_escape` | Permit tools to access paths outside the working directory. |
 | `markdown` | Render messages as Markdown (see below). |
+| `show_thinking` | Show a model's reasoning text (dimmed). When `false`, the text is hidden but a dim `[thinking]` marker is still shown so you can see that the model reasoned. Saved reasoning is kept either way. |
 | `max_file_bytes` | Read/write size cap for file tools. |
 | `max_tool_output_bytes` | Truncation cap for tool output. |
 | `command_timeout` | Seconds one `execute` command may run before it is killed (0 = no limit). |

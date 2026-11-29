@@ -9,6 +9,8 @@
 namespace {
 // Marker stored with a compaction summary so replay can render it distinctly.
 constexpr const char* kSummaryTag = "[conversation summary]";
+// Shown instead of the reasoning text when show_thinking is disabled.
+constexpr const char* kThinkingIndicator = "[thinking]";
 
 // RAII working indicator (spinner); nested frames are depth-counted.
 struct WorkingGuard {
@@ -415,8 +417,10 @@ void Agent::replay_message(const Message& m) {
         ui_.append("Agent:", STYLE_BOLD | STYLE_CYAN);
         bool has_content = !m.content.empty();
         bool has_tools = m.tool_calls.is_array() && !m.tool_calls.empty();
-        if (!m.thinking.empty()) {
-            ui_.append_thinking(m.thinking);  // reasoning, dim as it streamed
+        bool has_thinking = !m.thinking.empty();
+        if (has_thinking) {
+            if (cfg_.show_thinking) ui_.append_thinking(m.thinking);
+            else ui_.append(kThinkingIndicator, STYLE_DIM);
             if (has_content || has_tools) ui_.append("");
         }
         if (has_content) {
@@ -426,7 +430,7 @@ void Agent::replay_message(const Message& m) {
         if (has_tools) {
             // Mirror the live layout so the following [result] attaches the
             // same way it does while generating.
-            if (has_content || m.thinking.empty()) ui_.append("");
+            if (has_content || !has_thinking) ui_.append("");
             for (const auto& tc : m.tool_calls) {
                 std::string name = "tool";
                 if (tc.contains("function") && tc["function"].is_object() &&
@@ -859,6 +863,30 @@ void Agent::do_compact(bool automatic) {
     nlohmann::json final_msg;
     std::string err;
     int phase = 0;  // same two-phase display as run_generation
+    bool thinking_noted = false;
+    std::function<void(const std::string&)> on_thinking;
+    if (cfg_.show_thinking) {
+        on_thinking = [this, &phase](const std::string& tok) {
+            if (phase == 2) return;  // summary already started
+            if (phase == 0) ui_.begin_stream(STYLE_DIM);
+            phase = 1;
+            ui_.stream_token(tok);
+            static uint64_t last = 0;
+            uint64_t now = util::steady_ms();
+            if (now - last > 80) {
+                ui_.redraw();
+                last = now;
+            }
+        };
+    } else {
+        on_thinking = [this, &phase, &thinking_noted](const std::string&) {
+            if (phase == 2) return;  // summary already started: drop late thinking
+            if (thinking_noted) return;
+            thinking_noted = true;
+            ui_.append(kThinkingIndicator, STYLE_DIM);
+            ui_.redraw();
+        };
+    }
     bool ok = ollama_->chat_stream(
         cfg_.model, msgs, nlohmann::json::array(),
         [this, &phase](const std::string& tok) {
@@ -878,18 +906,7 @@ void Agent::do_compact(bool automatic) {
                 last = now;
             }
         },
-        [this, &phase](const std::string& tok) {
-            if (phase == 2) return;  // summary already started
-            if (phase == 0) ui_.begin_stream(STYLE_DIM);
-            phase = 1;
-            ui_.stream_token(tok);
-            static uint64_t last = 0;
-            uint64_t now = util::steady_ms();
-            if (now - last > 80) {
-                ui_.redraw();
-                last = now;
-            }
-        },
+        on_thinking,
         nullptr, should_abort, &err, &final_msg);
     ui_.end_stream();
     ui_.append("");
@@ -1167,6 +1184,28 @@ void Agent::run_generation() {
             last = now;
         }
     };
+    // Reasoning is stored in the session either way; the setting only controls
+    // its display. When hidden, a one-line indicator still marks that the
+    // model thought before answering, without revealing the reasoning text.
+    bool thinking_noted = false;
+    std::function<void(const std::string&)> on_thinking;
+    if (cfg_.show_thinking) {
+        on_thinking = [this, &phase, &maybe_redraw](const std::string& tok) {
+            if (phase == 2) return;  // content already started: drop late thinking
+            if (phase == 0) ui_.begin_stream(STYLE_DIM);
+            phase = 1;
+            ui_.stream_token(tok);
+            maybe_redraw();
+        };
+    } else {
+        on_thinking = [this, &phase, &thinking_noted](const std::string&) {
+            if (phase == 2) return;  // content already started: drop late thinking
+            if (thinking_noted) return;  // one marker per response
+            thinking_noted = true;
+            ui_.append(kThinkingIndicator, STYLE_DIM);
+            ui_.redraw();
+        };
+    }
     ui_.redraw();  // "Agent:" header reaches the screen before the first token
     bool ok = ollama_->chat_stream(
         cfg_.model,
@@ -1184,13 +1223,7 @@ void Agent::run_generation() {
             ui_.stream_token(tok);
             maybe_redraw();
         },
-        [this, &phase, &maybe_redraw](const std::string& tok) {
-            if (phase == 2) return;  // content already started: drop late thinking
-            if (phase == 0) ui_.begin_stream(STYLE_DIM);
-            phase = 1;
-            ui_.stream_token(tok);
-            maybe_redraw();
-        },
+        on_thinking,
         nullptr,  // tool calls collected in final_msg
         should_abort,
         &err,

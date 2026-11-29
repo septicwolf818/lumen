@@ -45,6 +45,7 @@ nlohmann::json Config::to_json() const {
         {"auto_approve_tools", auto_approve_tools},
         {"allow_path_escape", allow_path_escape},
         {"markdown", markdown},
+        {"show_thinking", show_thinking},
         {"max_file_bytes", max_file_bytes},
         {"max_tool_output_bytes", max_tool_output_bytes},
         {"command_timeout", command_timeout},
@@ -82,6 +83,8 @@ void Config::from_json(const nlohmann::json& j) {
         allow_path_escape = j["allow_path_escape"].get<bool>();
     if (j.contains("markdown") && j["markdown"].is_boolean())
         markdown = j["markdown"].get<bool>();
+    if (j.contains("show_thinking") && j["show_thinking"].is_boolean())
+        show_thinking = j["show_thinking"].get<bool>();
     if (j.contains("max_file_bytes"))
         max_file_bytes = usize(j["max_file_bytes"], max_file_bytes);
     if (j.contains("max_tool_output_bytes"))
