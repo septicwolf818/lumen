@@ -838,7 +838,10 @@ void Agent::handle_tab() {
     tab_cycle_.matches = t.matches;
     tab_cycle_.idx = 0;
     tab_cycle_.started = false;
-    if (!common.empty()) replace_token(ui_, t.start, t.end, common);
+    // With an empty word (e.g. "/cd "), keep the input untouched and just show
+    // the candidates; inserting a common prefix like "." would pre-empt them.
+    if (!common.empty() && !word.empty())
+        replace_token(ui_, t.start, t.end, common);
 
     // Replace (never append to) the hint list so old candidates do not linger.
     ui_.set_hints(t.matches, 0);

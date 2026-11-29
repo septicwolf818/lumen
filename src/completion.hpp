@@ -113,6 +113,14 @@ inline std::vector<std::string> path_candidates(const std::string& word,
         list_dir = std::string(home) + dir.substr(1);
     }
 
+    // An empty argument means "complete from the current directory". Always
+    // offer . and .. as well, so /cd <Tab> can start even where there are no
+    // child directories (and hidden entries do not hide the parent).
+    if (name.empty() && dir.empty()) {
+        out.push_back("./");
+        out.push_back("../");
+    }
+
     std::error_code ec;
     fs::directory_iterator it(list_dir.empty() ? fs::path(".") : fs::path(list_dir),
                               fs::directory_options::skip_permission_denied, ec);
