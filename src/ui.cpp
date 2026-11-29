@@ -767,7 +767,7 @@ void UI::draw_viewport() {
         term_.clear_line();
         std::string hint = "Tab: cycle  Esc: clear";
         if (hints_.size() > L.vis)
-            hint += "  (" + std::to_string(L.start + 1) + "/" +
+            hint += "  (" + std::to_string(hint_selected_ + 1) + "/" +
                     std::to_string(hints_.size()) + ")";
         write_styled(term_, STYLE_DIM,
                      utf8_prefix(hint, static_cast<size_t>(cols)));
