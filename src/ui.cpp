@@ -814,11 +814,13 @@ void UI::draw_input() {
 }
 
 void UI::redraw() {
+    term_.begin_frame();
     term_.hide_cursor();
     draw_status();
     draw_viewport();
     draw_input();
     term_.show_cursor();
+    term_.end_frame();
 }
 
 // Reprint the on-screen conversation sequentially so it survives exit: a
@@ -854,6 +856,7 @@ void UI::farewell() {
 
 void UI::on_resize() {
     term_.update_size();
+    term_.invalidate_screen();
     redraw();
 }
 

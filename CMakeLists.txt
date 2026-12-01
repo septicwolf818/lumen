@@ -88,6 +88,18 @@ if(BUILD_TESTING)
         nlohmann_json
     )
     add_test(NAME lumen_ollama_test COMMAND lumen_ollama_test)
+
+    add_executable(lumen_terminal_buffer_test
+        tests/terminal_buffer_test.cpp
+        src/terminal.cpp
+        src/util.cpp
+    )
+    target_include_directories(lumen_terminal_buffer_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+    )
+    target_link_libraries(lumen_terminal_buffer_test PRIVATE nlohmann_json)
+    add_test(NAME lumen_terminal_buffer_test COMMAND lumen_terminal_buffer_test)
 endif()
 
 # Warnings
