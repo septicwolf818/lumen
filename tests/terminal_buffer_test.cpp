@@ -96,7 +96,7 @@ int main() {
                   changed.find("hello") == std::string::npos &&
                   changed.find("stable row") == std::string::npos &&
                   changed.find("\033[2K") == std::string::npos &&
-                  changed.size() < 32,
+                  changed.size() < 40,
               "single-cell change emits only the changed cell run", changed);
 
         clear_capture(capture_fd);

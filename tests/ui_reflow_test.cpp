@@ -35,7 +35,8 @@ class CapturedScreen {
 public:
     CapturedScreen(int rows, int cols)
         : rows_(rows), cols_(cols),
-          cells_(static_cast<size_t>(rows) * static_cast<size_t>(cols), ' ') {}
+          cells_(static_cast<size_t>(rows) * static_cast<size_t>(cols), ' '),
+          styles_(static_cast<size_t>(rows) * static_cast<size_t>(cols), 0) {}
 
     void apply(const std::string& bytes) {
         for (size_t i = 0; i < bytes.size();) {
@@ -58,8 +59,13 @@ public:
                 row_ = std::min(rows_ - 1, row_ + 1);
             } else if (c >= 0x20 && c != 0x7F) {
                 if (row_ >= 0 && row_ < rows_ && col_ >= 0 && col_ < cols_)
-                    cells_[static_cast<size_t>(row_) * static_cast<size_t>(cols_) +
-                           static_cast<size_t>(col_)] = static_cast<char>(c);
+                {
+                    const size_t index = static_cast<size_t>(row_) *
+                                             static_cast<size_t>(cols_) +
+                                         static_cast<size_t>(col_);
+                    cells_[index] = static_cast<char>(c);
+                    styles_[index] = style_;
+                }
                 ++col_;
             }
         }
@@ -69,13 +75,19 @@ public:
         return cells_.substr(static_cast<size_t>(index) * static_cast<size_t>(cols_),
                              static_cast<size_t>(cols_));
     }
+    int style_at(int row, int col) const {
+        return styles_[static_cast<size_t>(row) * static_cast<size_t>(cols_) +
+                       static_cast<size_t>(col)];
+    }
 
 private:
     int rows_;
     int cols_;
     int row_ = 0;
     int col_ = 0;
+    int style_ = 0;
     std::string cells_;
+    std::vector<int> styles_;
 
     void apply_csi(const std::string& params, char final) {
         if (final == 'H' || final == 'f') {
@@ -86,11 +98,28 @@ private:
                        : std::max(0, std::atoi(params.substr(sep + 1).c_str()) - 1);
         } else if (final == 'J' && params == "2") {
             std::fill(cells_.begin(), cells_.end(), ' ');
+            std::fill(styles_.begin(), styles_.end(), 0);
             row_ = col_ = 0;
         } else if (final == 'K' && params == "2" &&
                    row_ >= 0 && row_ < rows_) {
-            std::fill(cells_.begin() + static_cast<size_t>(row_) * cols_,
-                      cells_.begin() + static_cast<size_t>(row_ + 1) * cols_, ' ');
+            size_t begin = static_cast<size_t>(row_) * static_cast<size_t>(cols_);
+            std::fill(cells_.begin() + begin, cells_.begin() + begin + cols_, ' ');
+            std::fill(styles_.begin() + begin, styles_.begin() + begin + cols_, 0);
+        } else if (final == 'm') {
+            size_t begin = 0;
+            while (begin <= params.size()) {
+                size_t end = params.find(';', begin);
+                int code = std::atoi(params.substr(begin, end - begin).c_str());
+                if (code == 0) style_ = 0;
+                else if (code == 1) style_ |= 0x100;
+                else if (code == 2) style_ |= 0x200;
+                else if (code == 4) style_ |= 0x400;
+                else if (code == 7) style_ |= 0x800;
+                else if (code >= 30 && code <= 36)
+                    style_ = (style_ & ~0x7F) | code;
+                if (end == std::string::npos) break;
+                begin = end + 1;
+            }
         }
     }
 };
@@ -98,7 +127,7 @@ private:
 }  // namespace
 
 int main() {
-    ::setenv("NO_COLOR", "1", 1);
+    ::setenv("NO_COLOR", "", 1);
     ::setenv("LINES", "10", 1);
     ::setenv("COLUMNS", "12", 1);
     FILE* capture = ::tmpfile();
@@ -147,6 +176,72 @@ int main() {
                 reflowed = true;
         }
         check(reflowed, "resize reflows the original conversation text");
+
+        ui.append_markdown("[linked](https://example.com) plain text following the link");
+        ui.redraw();
+        CapturedScreen styled(10, 40);
+        styled.apply(read_capture(capture_fd));
+        bool style_isolated = false;
+        for (int row = 1; row < 8; ++row) {
+            std::string text = styled.row(row);
+            size_t linked = text.find("linked");
+            size_t plain = text.find("plain");
+            if (linked != std::string::npos && plain != std::string::npos) {
+                style_isolated = styled.style_at(row, static_cast<int>(linked)) ==
+                                     (0x400 | 34) &&
+                                 styled.style_at(row, static_cast<int>(plain)) == 0;
+            }
+        }
+        check(style_isolated, "Markdown link styling resets before following text");
+
+        ::ftruncate(capture_fd, 0);
+        ::lseek(capture_fd, 0, SEEK_SET);
+        ::setenv("COLUMNS", "12", 1);
+        ui.on_resize();
+        CapturedScreen styled_narrow(10, 12);
+        styled_narrow.apply(read_capture(capture_fd));
+        bool link_stays_styled = false;
+        for (int row = 1; row < 8; ++row) {
+            std::string text = styled_narrow.row(row);
+            size_t linked = text.find("linked");
+            if (linked != std::string::npos && linked < 12)
+                link_stays_styled = styled_narrow.style_at(row, static_cast<int>(linked)) ==
+                                    (0x400 | 34);
+        }
+        check(link_stays_styled, "Markdown link style remains isolated after reflow");
+
+        ui.clear_conversation();
+        ui.set_markdown(true);
+        const std::string thought = "dim before `cyan code` dim after";
+        ui.begin_stream(STYLE_DIM);
+        ui.stream_token(thought);
+        ui.end_stream();
+        ui.redraw();
+        CapturedScreen thinking_narrow(10, 12);
+        thinking_narrow.apply(read_capture(capture_fd));
+
+        ::ftruncate(capture_fd, 0);
+        ::lseek(capture_fd, 0, SEEK_SET);
+        ::setenv("COLUMNS", "40", 1);
+        ui.on_resize();
+        CapturedScreen thinking_wide(10, 40);
+        thinking_wide.apply(read_capture(capture_fd));
+        bool thinking_styles_isolated = false;
+        for (int row = 1; row < 8; ++row) {
+            std::string text = thinking_wide.row(row);
+            size_t before = text.find("dim before");
+            size_t code = text.find("cyan code");
+            size_t after = text.find("dim after");
+            if (before != std::string::npos && code != std::string::npos &&
+                after != std::string::npos) {
+                thinking_styles_isolated =
+                    thinking_wide.style_at(row, static_cast<int>(before)) == 0x200 &&
+                    thinking_wide.style_at(row, static_cast<int>(code)) == 36 &&
+                    thinking_wide.style_at(row, static_cast<int>(after)) == 0x200;
+            }
+        }
+        check(thinking_styles_isolated,
+              "thinking dim text and cyan code remain isolated after reflow");
     }
 
     ::dup2(saved_stdout, STDOUT_FILENO);

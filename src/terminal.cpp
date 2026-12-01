@@ -417,8 +417,14 @@ void Terminal::flush_frame() {
                 const ScreenCell& cell = back_[row_start + static_cast<size_t>(c)];
                 if (cell.continuation) continue;
                 if (cell.style != active_style) {
-                    std::string sgr = sgr_for_style(cell.style);
-                    write_raw(sgr.data(), sgr.size());
+                    // SGR setters are additive. Reset first so moving from
+                    // dim text to cyan code, for example, does not leave both
+                    // attributes active on the next span.
+                    write_raw("\033[0m", 4);
+                    if (cell.style != 0) {
+                        std::string sgr = sgr_for_style(cell.style);
+                        write_raw(sgr.data(), sgr.size());
+                    }
                     active_style = cell.style;
                 }
                 const std::string& glyph = cell.glyph.empty() ? std::string(" ") : cell.glyph;
