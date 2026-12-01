@@ -147,9 +147,6 @@ void Terminal::write_raw(const char* s, size_t n) {
 
 void Terminal::begin_frame() {
     if (frame_active_) return;
-    // SIGWINCH can arrive just before the terminal driver publishes its new
-    // dimensions. Poll again at frame time so the next paint uses current size.
-    update_size();
     const size_t cells = static_cast<size_t>(std::max(1, rows_)) *
                          static_cast<size_t>(std::max(1, cols_));
     if (back_.size() != cells) back_.resize(cells);

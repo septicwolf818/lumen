@@ -100,6 +100,24 @@ if(BUILD_TESTING)
     )
     target_link_libraries(lumen_terminal_buffer_test PRIVATE nlohmann_json)
     add_test(NAME lumen_terminal_buffer_test COMMAND lumen_terminal_buffer_test)
+
+    add_executable(lumen_ui_reflow_test
+        tests/ui_reflow_test.cpp
+        src/ui.cpp
+        src/input.cpp
+        src/terminal.cpp
+        src/markdown.cpp
+        src/keywords.cpp
+        src/util.cpp
+    )
+    add_dependencies(lumen_ui_reflow_test keywords_data)
+    target_include_directories(lumen_ui_reflow_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_BINARY_DIR}
+    )
+    target_link_libraries(lumen_ui_reflow_test PRIVATE nlohmann_json)
+    add_test(NAME lumen_ui_reflow_test COMMAND lumen_ui_reflow_test)
 endif()
 
 # Warnings

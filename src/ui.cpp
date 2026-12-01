@@ -288,7 +288,79 @@ void UI::push_lines(std::vector<DisplayLine> lines) {
 }
 
 void UI::wrap_and_push(const std::string& text, int style) {
-    push_lines(wrap_spans({{text, style}}, std::max(10, term_.cols())));
+    auto source = std::make_shared<ReflowSource>();
+    source->kind = ReflowSource::Kind::Plain;
+    source->text = text;
+    source->style = style;
+    push_source(std::move(source));
+}
+
+std::vector<DisplayLine> UI::render_source(const ReflowSource& source, int width) const {
+    width = std::max(10, width);
+    if (source.kind == ReflowSource::Kind::Markdown) {
+        if (source.text.empty() && !source.empty_line_if_empty) return {};
+        if (source.text.empty()) return {DisplayLine{}};
+        return render_markdown(source.text, width, source.dim);
+    }
+
+    std::vector<DisplayLine> rendered;
+    size_t start = 0;
+    while (start <= source.text.size()) {
+        size_t nl = source.text.find('\n', start);
+        std::string line = nl == std::string::npos
+                               ? source.text.substr(start)
+                               : source.text.substr(start, nl - start);
+        auto wrapped = wrap_spans({{line, source.style}}, width);
+        for (auto& display_line : wrapped)
+            rendered.push_back(std::move(display_line));
+        if (nl == std::string::npos) break;
+        start = nl + 1;
+    }
+    return rendered;
+}
+
+void UI::push_source(std::shared_ptr<ReflowSource> source) {
+    auto rendered = render_source(*source, term_.cols());
+    for (auto& display_line : rendered) display_line.source = source;
+    push_lines(std::move(rendered));
+}
+
+void UI::reflow_lines() {
+    std::deque<DisplayLine> reflowed;
+    const int width = std::max(10, term_.cols());
+    for (size_t i = 0; i < lines_.size();) {
+        const auto& source = lines_[i].source;
+        if (!source) {
+            reflowed.push_back(lines_[i]);
+            ++i;
+            continue;
+        }
+
+        size_t end = i + 1;
+        while (end < lines_.size() && lines_[end].source == source) ++end;
+        auto rendered = render_source(*source, width);
+        for (auto& display_line : rendered) {
+            display_line.source = source;
+            reflowed.push_back(std::move(display_line));
+        }
+        i = end;
+    }
+
+    while (reflowed.size() > kMaxLines) reflowed.pop_front();
+    lines_.swap(reflowed);
+    if (streaming_ && stream_source_) {
+        stream_base_ = lines_.size();
+        for (size_t i = 0; i < lines_.size(); ++i) {
+            if (lines_[i].source == stream_source_) {
+                stream_base_ = i;
+                break;
+            }
+        }
+    }
+    const size_t max_scroll = lines_.size() > static_cast<size_t>(viewport_rows())
+                                  ? lines_.size() - static_cast<size_t>(viewport_rows())
+                                  : 0;
+    scroll_offset_ = std::min(scroll_offset_, max_scroll);
 }
 
 std::vector<DisplayLine> UI::wrap_spans(const std::vector<Span>& spans, int width) const {
@@ -424,21 +496,35 @@ void UI::append(const std::string& text, int style) {
 }
 
 void UI::append_markdown(const std::string& text) {
-    push_lines(render_markdown(text, term_.cols()));
+    auto source = std::make_shared<ReflowSource>();
+    source->kind = ReflowSource::Kind::Markdown;
+    source->text = text;
+    push_source(std::move(source));
 }
 
 void UI::append_thinking(const std::string& text) {
-    if (markdown_)
-        push_lines(render_markdown(text, term_.cols(), /*dim=*/true));
-    else
+    if (markdown_) {
+        auto source = std::make_shared<ReflowSource>();
+        source->kind = ReflowSource::Kind::Markdown;
+        source->text = text;
+        source->dim = true;
+        push_source(std::move(source));
+    } else {
         append(text, STYLE_DIM);
+    }
 }
 
 void UI::begin_stream(int style) {
     streaming_ = true;
     stream_style_ = style;
     stream_acc_.clear();
-    lines_.push_back(DisplayLine{});
+    stream_source_ = std::make_shared<ReflowSource>();
+    stream_source_->kind = markdown_ ? ReflowSource::Kind::Markdown
+                                     : ReflowSource::Kind::Plain;
+    stream_source_->style = style;
+    stream_source_->dim = style == STYLE_DIM;
+    stream_source_->empty_line_if_empty = true;
+    lines_.push_back(DisplayLine{{}, stream_source_});
     // stream_token() pops back to this line before re-wrapping.
     stream_base_ = lines_.size() - 1;
     while (lines_.size() > kMaxLines) {
@@ -462,15 +548,13 @@ void UI::stream_token(const std::string& tok) {
     // Render Markdown live: the parser is safe on partial input (an unclosed
     // fence renders as code, half-typed emphasis stays literal), so the layout
     // never jumps. Thinking blocks use the same renderer with dim.
-    std::vector<DisplayLine> wrapped;
-    if (markdown_)
-        wrapped = render_markdown(stream_acc_, std::max(10, term_.cols()),
-                                  stream_style_ == STYLE_DIM);
-    else
-        wrapped = wrap_spans({{sanitize_text(stream_acc_), stream_style_}},
-                             std::max(10, term_.cols()));
+    stream_source_->text = stream_acc_;
+    std::vector<DisplayLine> wrapped = render_source(*stream_source_, term_.cols());
     while (lines_.size() > stream_base_) lines_.pop_back();
-    for (auto& dl : wrapped) lines_.push_back(std::move(dl));
+    for (auto& dl : wrapped) {
+        dl.source = stream_source_;
+        lines_.push_back(std::move(dl));
+    }
     if (lines_.empty()) lines_.push_back(DisplayLine{});
     while (lines_.size() > kMaxLines) {
         lines_.pop_front();
@@ -482,14 +566,21 @@ void UI::end_stream() {
     if (streaming_ || !stream_acc_.empty()) {
         // Final render includes tokens skipped by throttling and closes any
         // still-open Markdown fence cleanly.
-        std::vector<DisplayLine> rendered;
-        if (markdown_)
-            rendered = render_markdown(stream_acc_, term_.cols(), stream_style_ == STYLE_DIM);
-        else
-            rendered = wrap_spans({{sanitize_text(stream_acc_), stream_style_}},
-                                  std::max(10, term_.cols()));
+        if (!stream_source_) {
+            stream_source_ = std::make_shared<ReflowSource>();
+            stream_source_->kind = markdown_ ? ReflowSource::Kind::Markdown
+                                              : ReflowSource::Kind::Plain;
+            stream_source_->style = stream_style_;
+            stream_source_->dim = stream_style_ == STYLE_DIM;
+            stream_source_->empty_line_if_empty = true;
+        }
+        stream_source_->text = stream_acc_;
+        std::vector<DisplayLine> rendered = render_source(*stream_source_, term_.cols());
         while (lines_.size() > stream_base_) lines_.pop_back();
-        for (auto& dl : rendered) lines_.push_back(std::move(dl));
+        for (auto& dl : rendered) {
+            dl.source = stream_source_;
+            lines_.push_back(std::move(dl));
+        }
         while (lines_.size() > kMaxLines) {
             lines_.pop_front();
             if (stream_base_ > 0) --stream_base_;
@@ -497,10 +588,12 @@ void UI::end_stream() {
     }
     streaming_ = false;
     stream_acc_.clear();
+    stream_source_.reset();
 }
 
 void UI::clear_conversation() {
     lines_.clear();
+    stream_source_.reset();
     scroll_offset_ = 0;
     streaming_ = false;
     stream_acc_.clear();
@@ -814,6 +907,12 @@ void UI::draw_input() {
 }
 
 void UI::redraw() {
+    const int old_rows = term_.rows();
+    const int old_cols = term_.cols();
+    term_.update_size();
+    if (old_rows != term_.rows() || old_cols != term_.cols())
+        reflow_lines();
+
     term_.begin_frame();
     term_.hide_cursor();
     draw_status();
@@ -856,6 +955,7 @@ void UI::farewell() {
 
 void UI::on_resize() {
     term_.update_size();
+    reflow_lines();
     term_.invalidate_screen();
     redraw();
 }

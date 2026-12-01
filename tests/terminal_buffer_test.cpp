@@ -117,6 +117,7 @@ int main() {
         clear_capture(capture_fd);
         ::setenv("LINES", "5", 1);
         ::setenv("COLUMNS", "20", 1);
+        terminal.update_size();
         draw_frame(terminal, "resized");
         const std::string resized = read_capture(capture_fd);
         check(resized.find("\033[H\033[2J") != std::string::npos &&
