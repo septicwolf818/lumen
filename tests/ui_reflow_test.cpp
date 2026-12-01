@@ -79,6 +79,22 @@ public:
         return styles_[static_cast<size_t>(row) * static_cast<size_t>(cols_) +
                        static_cast<size_t>(col)];
     }
+    bool contains_text_with_style(const std::string& text, int style) const {
+        for (int row = 0; row < rows_; ++row) {
+            std::string current = this->row(row);
+            size_t at = current.find(text);
+            if (at == std::string::npos) continue;
+            bool matches = true;
+            for (size_t i = 0; i < text.size(); ++i) {
+                if (style_at(row, static_cast<int>(at + i)) != style) {
+                    matches = false;
+                    break;
+                }
+            }
+            if (matches) return true;
+        }
+        return false;
+    }
 
 private:
     int rows_;
@@ -219,6 +235,13 @@ int main() {
         ui.redraw();
         CapturedScreen thinking_narrow(10, 12);
         thinking_narrow.apply(read_capture(capture_fd));
+        bool narrow_thinking_styles =
+            thinking_narrow.contains_text_with_style("dim before", 0x200) &&
+            thinking_narrow.contains_text_with_style("cyan", 36) &&
+            thinking_narrow.contains_text_with_style("code", 36) &&
+            thinking_narrow.contains_text_with_style("dim after", 0x200);
+        check(narrow_thinking_styles,
+              "thinking line resets dim and cyan styles without resizing");
 
         ::ftruncate(capture_fd, 0);
         ::lseek(capture_fd, 0, SEEK_SET);
@@ -226,20 +249,11 @@ int main() {
         ui.on_resize();
         CapturedScreen thinking_wide(10, 40);
         thinking_wide.apply(read_capture(capture_fd));
-        bool thinking_styles_isolated = false;
-        for (int row = 1; row < 8; ++row) {
-            std::string text = thinking_wide.row(row);
-            size_t before = text.find("dim before");
-            size_t code = text.find("cyan code");
-            size_t after = text.find("dim after");
-            if (before != std::string::npos && code != std::string::npos &&
-                after != std::string::npos) {
-                thinking_styles_isolated =
-                    thinking_wide.style_at(row, static_cast<int>(before)) == 0x200 &&
-                    thinking_wide.style_at(row, static_cast<int>(code)) == 36 &&
-                    thinking_wide.style_at(row, static_cast<int>(after)) == 0x200;
-            }
-        }
+        bool thinking_styles_isolated =
+            thinking_wide.contains_text_with_style("dim before", 0x200) &&
+            thinking_wide.contains_text_with_style("cyan", 36) &&
+            thinking_wide.contains_text_with_style("code", 36) &&
+            thinking_wide.contains_text_with_style("dim after", 0x200);
         check(thinking_styles_isolated,
               "thinking dim text and cyan code remain isolated after reflow");
     }
