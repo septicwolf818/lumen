@@ -81,13 +81,13 @@ nlohmann::json tool_definitions() {
             {"type", "function"},
             {"function", {
                 {"name", "read_file"},
-                {"description", "Read a text file. Path is relative to the working directory; include subdirectories, e.g. src/main.cpp. Optional start (1-based line) and limit (max lines) read only part of the file; the output then starts with a header showing the line range. On failure the error names the path that was tried."},
+                {"description", "Read a text file. Path is relative to the working directory, e.g. src/main.cpp. To read part of a large file, set offset to the number of lines to skip from the beginning (zero-based; default 0) and limit to the maximum number of lines to return. Example: offset=20, limit=10 returns lines 21-30. If offset and limit are omitted, the whole file is returned. Paginated output includes the actual 1-based line range and says when more lines remain. On failure, the error names the path that was tried."},
                 {"parameters", {
                     {"type", "object"},
                     {"properties", {
                         {"path", {{"type", "string"}, {"description", "File path"}}},
-                        {"start", {{"type", "integer"}, {"description", "1-based line number to start from (default 1)"}}},
-                        {"limit", {{"type", "integer"}, {"description", "Maximum lines to return from start (default: to end of file)"}}}
+                        {"offset", {{"type", "integer"}, {"minimum", 0}, {"description", "Zero-based number of lines to skip from the beginning (default 0). For example, offset=20 starts at line 21."}}},
+                        {"limit", {{"type", "integer"}, {"minimum", 1}, {"description", "Maximum number of lines to return (default: all remaining lines)"}}}
                     }},
                     {"required", nlohmann::json::array({"path"})}
                 }}
@@ -278,12 +278,14 @@ ToolResult ToolRunner::read_file(const nlohmann::json& args) {
     bool paging = false;
     long start = 1;
     long limit = 0;  // 0 = to end of file
-    if (args.contains("start")) {
+    if (args.contains("start"))
+        return {false, "argument \"start\" is no longer supported; use \"offset\""};
+    if (args.contains("offset")) {
         int64_t n = 0;
-        if (!json_integer(args["start"], n) || n < 1 ||
-            static_cast<uint64_t>(n) > static_cast<uint64_t>(LONG_MAX))
-            return {false, "argument \"start\" must be a positive integer"};
-        start = static_cast<long>(n);
+        if (!json_integer(args["offset"], n) || n < 0 ||
+            static_cast<uint64_t>(n) >= static_cast<uint64_t>(LONG_MAX))
+            return {false, "argument \"offset\" must be a non-negative integer in range"};
+        start = static_cast<long>(n) + 1;
         paging = true;
     }
     if (args.contains("limit")) {
@@ -400,7 +402,7 @@ ToolResult ToolRunner::read_file(const nlohmann::json& args) {
 
         if (selected == 0) {
             if (lineno == 0) return {false, "file is empty: " + *sp};
-            return {false, "start line " + std::to_string(start) + " is past the end of " +
+            return {false, "offset " + std::to_string(start - 1) + " is past the end of " +
                                 *sp + " (" + std::to_string(lineno) +
                                 (lineno == 1 ? " line)" : " lines)")};
         }
@@ -409,7 +411,7 @@ ToolResult ToolRunner::read_file(const nlohmann::json& args) {
         std::string header = "[" + *sp + " lines " + std::to_string(start) + "-" +
                              std::to_string(last);
         if (total_known) header += " of " + std::to_string(total);
-        else header += "; more lines below - raise start/limit to continue";
+        else header += "; more lines below - increase offset/limit to continue";
         header += "]";
         if (content_truncated)
             text += "\n[content truncated at " +

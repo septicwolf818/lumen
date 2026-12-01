@@ -69,8 +69,62 @@ int main() {
     const auto confirm = [](const std::string&) { return true; };
     const auto pump = [] { return false; };
 
-    nlohmann::json args = {{"path", "existing/PLAN.MD"}, {"content", "# Plan\n"}};
+    nlohmann::json read_definition;
+    for (const auto& definition : tool_definitions()) {
+        if (definition["function"]["name"] == "read_file") {
+            read_definition = definition["function"];
+            break;
+        }
+    }
+    const auto& read_properties = read_definition["parameters"]["properties"];
+    check(read_properties.contains("offset") && !read_properties.contains("start"),
+          "advertise offset, not start, in read_file schema");
+    check(read_definition["description"].get<std::string>().find(
+              "offset=20, limit=10 returns lines 21-30") != std::string::npos,
+          "explain zero-based offset with an example");
+
+    nlohmann::json args = {
+        {"path", "existing/paging.txt"},
+        {"content", "line-1\nline-2\nline-3\nline-4\nline-5\nline-6\nline-7\nline-8"}};
     ToolResult result = tools.run("write_file", args, confirm, pump);
+    check(result.ok, "create read_file pagination fixture", result.output);
+
+    args = {{"path", "existing/paging.txt"}, {"offset", 2}, {"limit", 3}};
+    result = tools.run("read_file", args, confirm, pump);
+    check(result.ok && result.output.find("lines 3-5; more lines below") != std::string::npos &&
+              result.output.find("line-3\nline-4\nline-5") != std::string::npos &&
+              result.output.find("line-6") == std::string::npos,
+          "offset skips lines and limit selects the requested page", result.output);
+
+    args = {{"path", "existing/paging.txt"}, {"offset", 0}, {"limit", 2}};
+    result = tools.run("read_file", args, confirm, pump);
+    check(result.ok && result.output.find("lines 1-2; more lines below") != std::string::npos &&
+              result.output.find("line-1\nline-2") != std::string::npos,
+          "zero offset starts at the first line", result.output);
+
+    args = {{"path", "existing/paging.txt"}, {"offset", 7}, {"limit", 5}};
+    result = tools.run("read_file", args, confirm, pump);
+    check(result.ok && result.output.find("lines 8-8 of 8") != std::string::npos &&
+              result.output.find("line-8") != std::string::npos,
+          "offset near end returns remaining lines", result.output);
+
+    args = {{"path", "existing/paging.txt"}, {"offset", 8}, {"limit", 5}};
+    result = tools.run("read_file", args, confirm, pump);
+    check(!result.ok && result.output.find("offset 8 is past the end") != std::string::npos,
+          "report an offset past end of file", result.output);
+
+    args = {{"path", "existing/paging.txt"}, {"offset", -1}};
+    result = tools.run("read_file", args, confirm, pump);
+    check(!result.ok && result.output.find("offset") != std::string::npos,
+          "reject a negative offset", result.output);
+
+    args = {{"path", "existing/paging.txt"}, {"start", 2}, {"limit", 2}};
+    result = tools.run("read_file", args, confirm, pump);
+    check(!result.ok && result.output.find("use \"offset\"") != std::string::npos,
+          "reject the old start parameter with offset guidance", result.output);
+
+    args = {{"path", "existing/PLAN.MD"}, {"content", "# Plan\n"}};
+    result = tools.run("write_file", args, confirm, pump);
     check(result.ok, "create a new file in an existing directory", result.output);
     check(read_file(root / "existing/PLAN.MD") == "# Plan\n", "new file contents");
 
