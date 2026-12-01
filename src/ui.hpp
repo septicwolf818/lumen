@@ -3,6 +3,7 @@
 #include "terminal.hpp"
 #include "input.hpp"
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -37,8 +38,17 @@ struct Span {
     int style = 0;  // UiStyle bitmask
 };
 
+struct ReflowSource {
+    enum class Kind { Plain, Markdown } kind = Kind::Plain;
+    std::string text;
+    int style = 0;
+    bool dim = false;
+    bool empty_line_if_empty = false;
+};
+
 struct DisplayLine {
     std::vector<Span> spans;
+    std::shared_ptr<ReflowSource> source;
 };
 
 class UI {
@@ -151,6 +161,7 @@ private:
     bool streaming_ = false;
     int stream_style_ = 0;
     std::string stream_acc_;
+    std::shared_ptr<ReflowSource> stream_source_;
     size_t stream_base_ = 0;  // index of the line begin_stream() opened
     uint64_t stream_last_render_ms_ = 0;
     size_t queue_count_ = 0;
@@ -164,6 +175,9 @@ private:
     bool markdown_ = false;
 
     void wrap_and_push(const std::string& text, int style);
+    void push_source(std::shared_ptr<ReflowSource> source);
+    std::vector<DisplayLine> render_source(const ReflowSource& source, int width) const;
+    void reflow_lines();
     std::vector<DisplayLine> wrap_spans(const std::vector<Span>& spans, int width) const;
     std::vector<DisplayLine> render_markdown(const std::string& text, int width, bool dim = false) const;
     void push_lines(std::vector<DisplayLine> lines);
