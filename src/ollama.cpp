@@ -1,6 +1,9 @@
 #include "ollama.hpp"
 #include "util.hpp"
 #include <curl/curl.h>
+#include <algorithm>
+#include <chrono>
+#include <thread>
 
 OllamaClient::OllamaClient(std::string base_url) : base_url_(std::move(base_url)) {
     while (!base_url_.empty() && base_url_.back() == '/') base_url_.pop_back();
@@ -169,6 +172,57 @@ size_t OllamaClient::stream_cb(char* ptr, size_t size, size_t nmemb, void* userd
     ctx->buffer.erase(0, pos);
     return total;
 }
+
+namespace {
+
+constexpr int kMaxChatRetries = 10;
+// Keep outages bounded while still giving a restarting local server time to
+// come back: 1, 2, 4, then 8 seconds for all remaining retries.
+constexpr int kMaxRetryDelaySeconds = 8;
+
+int retry_delay_seconds(int retry_number) {
+    int delay = 1;
+    for (int i = 1; i < retry_number && delay < kMaxRetryDelaySeconds; ++i)
+        delay = std::min(delay * 2, kMaxRetryDelaySeconds);
+    return delay;
+}
+
+bool retryable_curl_error(CURLcode rc) {
+    switch (rc) {
+        case CURLE_COULDNT_RESOLVE_PROXY:
+        case CURLE_COULDNT_RESOLVE_HOST:
+        case CURLE_COULDNT_CONNECT:
+        case CURLE_OPERATION_TIMEDOUT:
+        case CURLE_SEND_ERROR:
+        case CURLE_RECV_ERROR:
+        case CURLE_GOT_NOTHING:
+        case CURLE_PARTIAL_FILE:
+        case CURLE_AGAIN:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool retryable_http_status(long status) {
+    return status == 408 || status == 425 || status == 429 ||
+           (status >= 500 && status <= 599);
+}
+
+bool wait_before_retry(int seconds, const std::function<bool()>& should_abort) {
+    using clock = std::chrono::steady_clock;
+    const auto deadline = clock::now() + std::chrono::seconds(seconds);
+    while (clock::now() < deadline) {
+        if (should_abort && should_abort()) return false;
+        const auto remaining = deadline - clock::now();
+        std::this_thread::sleep_for(
+            std::min(remaining, std::chrono::duration_cast<clock::duration>(
+                                    std::chrono::milliseconds(50))));
+    }
+    return !(should_abort && should_abort());
+}
+
+}  // namespace
 
 std::optional<std::vector<OllamaModel>> OllamaClient::list_models(std::string* err) {
     CURL* curl = curl_easy_init();
@@ -371,13 +425,10 @@ bool OllamaClient::chat_stream(
     std::function<bool()> should_abort,
     std::string* err,
     nlohmann::json* final_message,
-    OllamaUsage* usage
+    OllamaUsage* usage,
+    std::function<void(int, int, const std::string&)> on_retry
 ) {
-    CURL* curl = curl_easy_init();
-    if (!curl) {
-        if (err) *err = "curl init failed";
-        return false;
-    }
+    if (err) err->clear();
 
     nlohmann::json req;
     req["model"] = model;
@@ -391,99 +442,154 @@ bool OllamaClient::chat_stream(
     std::string payload = req.dump();
     std::string url = base_url_ + "/api/chat";
 
-    StreamCtx ctx;
-    ctx.on_token = std::move(on_token);
-    ctx.on_thinking = std::move(on_thinking);
-    ctx.on_tool_call = std::move(on_tool_call);
-    ctx.should_abort = std::move(should_abort);
-    ctx.final_msg = final_message;
+    int retries = 0;
+    for (;;) {
+        CURL* curl = curl_easy_init();
+        if (!curl) {
+            if (err) *err = "curl init failed";
+            return false;
+        }
+        struct curl_slist* headers =
+            curl_slist_append(nullptr, "Content-Type: application/json");
+        if (!headers) {
+            curl_easy_cleanup(curl);
+            if (err) *err = "curl header allocation failed";
+            return false;
+        }
 
-    struct curl_slist* headers = nullptr;
-    headers = curl_slist_append(headers, "Content-Type: application/json");
+        StreamCtx ctx;
+        ctx.on_token = on_token;
+        ctx.on_thinking = on_thinking;
+        ctx.on_tool_call = on_tool_call;
+        ctx.should_abort = should_abort;
+        nlohmann::json attempt_message;
+        ctx.final_msg = final_message ? &attempt_message : nullptr;
 
-    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, payload.c_str());
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, stream_cb);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 0L);  // no total timeout for long gens
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
-    curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
+        curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, payload.c_str());
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, stream_cb);
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 0L);  // no total timeout for long gens
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
+        curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
 
-    // The multi interface wakes us every 50 ms so should_abort (and the input
-    // pump) keep running even while the model is silent between tokens.
-    CURLM* multi = curl_multi_init();
-    if (!multi) {
+        // The multi interface wakes us every 50 ms so should_abort (and the
+        // input pump) keep running even while the model is silent.
+        CURLM* multi = curl_multi_init();
+        if (!multi) {
+            curl_slist_free_all(headers);
+            curl_easy_cleanup(curl);
+            if (err) *err = "curl multi init failed";
+            return false;
+        }
+
+        CURLcode rc = CURLE_OK;
+        CURLMcode mc = curl_multi_add_handle(multi, curl);
+        int still_running = mc == CURLM_OK ? 1 : 0;
+        if (mc == CURLM_OK)
+            mc = curl_multi_perform(multi, &still_running);
+        while (still_running > 0 && mc == CURLM_OK) {
+            if (ctx.should_abort && ctx.should_abort()) {
+                ctx.aborted = true;
+                break;
+            }
+            int numfds = 0;
+            mc = curl_multi_wait(multi, nullptr, 0, 50, &numfds);
+            if (mc != CURLM_OK) break;
+            mc = curl_multi_perform(multi, &still_running);
+        }
+
+        int msgs_left = 0;
+        while (CURLMsg* msg = curl_multi_info_read(multi, &msgs_left)) {
+            if (msg->msg == CURLMSG_DONE && msg->easy_handle == curl)
+                rc = msg->data.result;
+        }
+        if (mc != CURLM_OK && rc == CURLE_OK && !ctx.aborted)
+            ctx.error = std::string("curl multi failed: ") + curl_multi_strerror(mc);
+
+        if (mc == CURLM_OK) curl_multi_remove_handle(multi, curl);
+        curl_multi_cleanup(multi);
+
+        long http = 0;
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http);
         curl_slist_free_all(headers);
         curl_easy_cleanup(curl);
-        if (err) *err = "curl multi init failed";
-        return false;
-    }
-    curl_multi_add_handle(multi, curl);
 
-    CURLcode rc = CURLE_OK;
-    CURLMcode mc = CURLM_OK;
-    int still_running = 1;
-    mc = curl_multi_perform(multi, &still_running);
-    while (still_running > 0 && mc == CURLM_OK) {
-        if (ctx.should_abort && ctx.should_abort()) {
-            ctx.aborted = true;
-            break;
+        if (ctx.aborted) {
+            if (err) *err = "interrupted";
+            if (usage) {
+                usage->prompt_eval = ctx.prompt_eval;
+                usage->eval = ctx.eval_count;
+            }
+            if (final_message && final_message->empty()) {  // keep partial answer
+                *final_message = nlohmann::json{
+                    {"role", "assistant"},
+                    {"content", ctx.content_acc}
+                };
+                if (!ctx.thinking_acc.empty())
+                    (*final_message)["thinking"] = ctx.thinking_acc;
+            }
+            return true;  // requested abort remains a partial success
         }
-        int numfds = 0;
-        mc = curl_multi_wait(multi, nullptr, 0, 50, &numfds);
-        if (mc != CURLM_OK) break;
-        mc = curl_multi_perform(multi, &still_running);
-    }
 
-    int msgs_left = 0;
-    while (CURLMsg* msg = curl_multi_info_read(multi, &msgs_left)) {
-        if (msg->msg == CURLMSG_DONE && msg->easy_handle == curl) rc = msg->data.result;
-    }
-    if (mc != CURLM_OK && rc == CURLE_OK && !ctx.aborted) {
-        ctx.error = std::string("curl multi failed: ") + curl_multi_strerror(mc);
-    }
-
-    curl_multi_remove_handle(multi, curl);
-    curl_multi_cleanup(multi);
-
-    long http = 0;
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http);
-    curl_slist_free_all(headers);
-    curl_easy_cleanup(curl);
-
-    if (usage) {
-        usage->prompt_eval = ctx.prompt_eval;
-        usage->eval = ctx.eval_count;
-    }
-
-    if (ctx.aborted) {
-        if (err) *err = "interrupted";
-        if (final_message && final_message->empty()) {  // keep the partial answer
-            *final_message = nlohmann::json{
-                {"role", "assistant"},
-                {"content", ctx.content_acc}
-            };
-            if (!ctx.thinking_acc.empty())
-                (*final_message)["thinking"] = ctx.thinking_acc;
+        std::string attempt_error;
+        if (mc != CURLM_OK && rc == CURLE_OK) {
+            attempt_error = std::string("curl multi failed: ") + curl_multi_strerror(mc);
+        } else if (rc != CURLE_OK && rc != CURLE_WRITE_ERROR) {
+            attempt_error = std::string("Ollama request failed: ") + curl_easy_strerror(rc);
+        } else if (!ctx.error.empty()) {
+            attempt_error = ctx.error;
+        } else if (http != 200 && http != 0) {
+            attempt_error = "Ollama HTTP " + std::to_string(http);
+        } else if (!ctx.done) {
+            attempt_error = "Ollama stream ended before completion";
         }
-        return true;  // partial success
+
+        if (attempt_error.empty()) {
+            if (final_message) *final_message = std::move(attempt_message);
+            if (usage) {
+                usage->prompt_eval = ctx.prompt_eval;
+                usage->eval = ctx.eval_count;
+            }
+            return true;
+        }
+
+        if (usage) {
+            usage->prompt_eval = ctx.prompt_eval;
+            usage->eval = ctx.eval_count;
+        }
+        const bool no_partial_response =
+            ctx.content_acc.empty() && ctx.thinking_acc.empty() &&
+            ctx.tool_calls.empty() && !ctx.done;
+        const bool incomplete_success_response =
+            http == 200 && mc == CURLM_OK && rc == CURLE_OK &&
+            ctx.error.empty() && !ctx.done;
+        const bool transient_failure =
+            retryable_http_status(http) || retryable_curl_error(rc) ||
+            incomplete_success_response;
+
+        // Never replay a request after any answer data was streamed: that
+        // could duplicate visible text or execute the same tool call twice.
+        if (!no_partial_response || !transient_failure || retries >= kMaxChatRetries) {
+            if (err) {
+                if (no_partial_response && transient_failure &&
+                    retries >= kMaxChatRetries) {
+                    *err = "Ollama request failed after " +
+                           std::to_string(retries) + " retries: " + attempt_error;
+                } else {
+                    *err = attempt_error;
+                }
+            }
+            return false;
+        }
+
+        ++retries;
+        const int delay = retry_delay_seconds(retries);
+        if (on_retry) on_retry(retries, delay, attempt_error);
+        if (!wait_before_retry(delay, should_abort)) {
+            if (err) *err = "interrupted";
+            return true;
+        }
     }
-    if (rc != CURLE_OK && rc != CURLE_WRITE_ERROR) {
-        if (err) *err = std::string("Ollama request failed: ") + curl_easy_strerror(rc);
-        return false;
-    }
-    if (!ctx.error.empty()) {
-        if (err) *err = ctx.error;
-        return false;
-    }
-    if (http != 200 && http != 0) {
-        if (err) *err = "Ollama HTTP " + std::to_string(http);
-        return false;
-    }
-    if (!ctx.done) {
-        if (err) *err = "Ollama stream ended before completion";
-        return false;
-    }
-    return true;
 }

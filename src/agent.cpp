@@ -1317,7 +1317,13 @@ void Agent::run_generation() {
         should_abort,
         &err,
         &final_msg,
-        &usage
+        &usage,
+        [this](int retry, int delay, const std::string& reason) {
+            ui_.message("Ollama unavailable (" + reason + "); retry " +
+                        std::to_string(retry) + "/10 in " +
+                        std::to_string(delay) + "s", STYLE_YELLOW);
+            ui_.redraw();
+        }
     );
 
     ui_.end_stream();

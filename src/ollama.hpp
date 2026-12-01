@@ -29,8 +29,10 @@ public:
 
     // Streaming chat. on_token/on_thinking fire per content/reasoning delta
     // (plain models never call on_thinking); on_tool_call fires per completed
-    // tool call. Messages are in Ollama format. Returns true on success (a
-    // requested abort is still a success). usage, if given, receives the
+    // tool call. Transient server/transport failures are retried up to ten
+    // times with 1, 2, 4, then 8 second delays (capped at 8). A response is
+    // not retried after any answer data was streamed. Returns true on success
+    // (a requested abort is still a success). usage, if given, receives the
     // token counts from the final chunk.
     bool chat_stream(
         const std::string& model,
@@ -42,7 +44,9 @@ public:
         std::function<bool()> should_abort,  // return true to abort
         std::string* err = nullptr,
         nlohmann::json* final_message = nullptr,  // filled with full assistant message
-        OllamaUsage* usage = nullptr
+        OllamaUsage* usage = nullptr,
+        // Called before each retry with 1-based retry number, delay, and cause.
+        std::function<void(int, int, const std::string&)> on_retry = nullptr
     );
 
     // Load a local model with a tiny, thinking-off request so /api/ps can

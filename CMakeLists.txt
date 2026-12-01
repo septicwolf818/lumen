@@ -72,6 +72,22 @@ if(BUILD_TESTING)
     )
     target_link_libraries(lumen_tools_test PRIVATE nlohmann_json)
     add_test(NAME lumen_tools_test COMMAND lumen_tools_test)
+
+    add_executable(lumen_ollama_test
+        tests/ollama_retry_test.cpp
+        src/ollama.cpp
+        src/util.cpp
+    )
+    target_include_directories(lumen_ollama_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+    )
+    target_link_libraries(lumen_ollama_test PRIVATE
+        CURL::libcurl
+        Threads::Threads
+        nlohmann_json
+    )
+    add_test(NAME lumen_ollama_test COMMAND lumen_ollama_test)
 endif()
 
 # Warnings
