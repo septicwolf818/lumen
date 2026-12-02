@@ -62,6 +62,91 @@ std::string transcript(const std::vector<Message>& msgs, size_t max_msgs,
     return out.str();
 }
 
+// Compact only the conversational exchange, not raw tool output or serialized
+// tool-call JSON. Bound the total transcript by the context budget rather than
+// imposing the same arbitrary per-message truncation on every message.
+std::string compaction_transcript(const std::vector<Message>& msgs,
+                                 size_t max_bytes) {
+    std::vector<std::string> entries;
+    for (const auto& m : msgs) {
+        if (m.role == Role::System) continue;
+        if (m.role != Role::User && m.role != Role::Assistant) continue;
+
+        std::string entry = std::string(m.role == Role::User ? "User: " : "Agent: ");
+        entry += m.content;
+        if (m.content.empty() && m.role == Role::Assistant &&
+            m.tool_calls.is_array() && !m.tool_calls.empty()) {
+            entry += "[called ";
+            bool first = true;
+            for (const auto& call : m.tool_calls) {
+                if (!call.contains("function") || !call["function"].is_object() ||
+                    !call["function"].contains("name") ||
+                    !call["function"]["name"].is_string())
+                    continue;
+                if (!first) entry += ", ";
+                entry += call["function"]["name"].get<std::string>();
+                first = false;
+            }
+            entry += " tools]";
+        }
+        entry += "\n";
+        entries.push_back(std::move(entry));
+    }
+
+    size_t total = 0;
+    for (const auto& entry : entries) total += entry.size();
+    if (total <= max_bytes) {
+        std::string out;
+        out.reserve(total);
+        for (const auto& entry : entries) out += entry;
+        return out;
+    }
+
+    // Keep the opening objective and as much of the newest discussion as fits.
+    // This leaves a useful beginning-to-end handoff without allowing a long
+    // tool-driven session to exceed the model's context window.
+    std::string omitted = "[earlier conversation omitted to fit context]\n";
+    if (omitted.size() > max_bytes) omitted.resize(max_bytes);
+    std::vector<bool> keep(entries.size(), false);
+    size_t used = std::min(max_bytes, omitted.size());
+    if (!entries.empty() && entries[0].size() <= max_bytes - used) {
+        keep[0] = true;
+        used += entries[0].size();
+    }
+    for (size_t i = entries.size(); i > 1; --i) {
+        size_t idx = i - 1;
+        if (keep[idx]) continue;
+        if (entries[idx].size() <= max_bytes - std::min(max_bytes, used)) {
+            keep[idx] = true;
+            used += entries[idx].size();
+            continue;
+        }
+        size_t room = max_bytes - std::min(max_bytes, used);
+        if (room > omitted.size() + 16) {
+            entries[idx] = util::truncate(
+                entries[idx], room, "\n[message truncated]\n");
+            keep[idx] = true;
+            used += entries[idx].size();
+        }
+        break;
+    }
+
+    std::string out;
+    out.reserve(std::min(max_bytes, used));
+    bool inserted_omission = false;
+    for (size_t i = 0; i < entries.size(); ++i) {
+        if (!keep[i]) {
+            if (i > 0 && !inserted_omission) {
+                out += omitted;
+                inserted_omission = true;
+            }
+            continue;
+        }
+        out += entries[i];
+    }
+    return out;
+}
+
 // Names the app assigns itself ("default" / session-<hex>); anything else came
 // from the user or title generation and must never be regenerated over.
 bool auto_named(const std::string& n) {
@@ -874,13 +959,14 @@ void Agent::do_compact(bool automatic) {
     ui_.append(tag + " summarizing " + std::to_string(before) + " messages...", 1);
     ui_.redraw();
 
-    // A <conversation> block plus an exact Markdown <template> the model must
-    // reproduce, yielding a structured handoff another agent can continue.
-    std::ostringstream prompt;
-    prompt << "Here is the conversation so far:\n\n<conversation>\n"
-           << transcript(session_.messages,
-                         std::numeric_limits<size_t>::max(), 2000, true)
-           << "</conversation>\n\n"
+    // Keep room for the summary response and chat-template overhead. The
+    // transcript budget is in bytes, deliberately conservative versus the
+    // context limit in tokens, and adapts to the actual loaded model window.
+    const size_t context = ctx_limit_ > 0 ? static_cast<size_t>(ctx_limit_) : 32768;
+    const size_t reserve = std::min<size_t>(8192, std::max<size_t>(1024, context / 10));
+    const std::string prompt_prefix = "Here is the conversation so far:\n\n<conversation>\n";
+    std::ostringstream suffix_stream;
+    suffix_stream << "</conversation>\n\n"
         << "Create a new anchored summary of the conversation history above "
            "so another coding agent can continue the work.\n\n"
         << "Output exactly the Markdown structure shown inside <template> and "
@@ -926,6 +1012,16 @@ void Agent::do_compact(bool automatic) {
            "- Respond in the same language as the conversation.\n"
            "- If the conversation contains a previous [conversation summary], "
            "carry forward its still-relevant details.\n";
+    const std::string prompt_suffix = suffix_stream.str();
+    const size_t fixed_bytes = prompt_prefix.size() + prompt_suffix.size();
+    const size_t transcript_budget =
+        context > fixed_bytes + reserve + 1024
+            ? context - fixed_bytes - reserve - 1024
+            : 0;
+    std::ostringstream prompt;
+    prompt << prompt_prefix
+           << compaction_transcript(session_.messages, transcript_budget)
+           << prompt_suffix;
 
     // Stream the summary so the user sees what is kept; Ctrl+C-cancellable.
     // Strictly sequential: this runs only after a response has finished, never
@@ -1054,9 +1150,32 @@ void Agent::do_compact(bool automatic) {
 void Agent::maybe_auto_compact() {
     if (!cfg_.auto_compact || cfg_.model.empty()) return;
     refresh_ctx_limit();
-    if (ctx_limit_ <= 0 || ctx_used_ < 0) return;
-    size_t pct = static_cast<size_t>(ctx_used_) * 100u / static_cast<size_t>(ctx_limit_);
-    if (pct < cfg_.compaction_threshold) return;
+    size_t conversation_count = 0;
+    for (const auto& m : session_.messages)
+        if (m.role != Role::System) ++conversation_count;
+    const bool history_pressure =
+        cfg_.max_history_messages > 0 &&
+        conversation_count >= cfg_.max_history_messages;
+
+    // The last Ollama usage count does not include newly appended user/tool
+    // messages. Count their bytes conservatively as pending token pressure so
+    // a large tool result cannot jump over the threshold unnoticed.
+    size_t pending_bytes = 0;
+    for (size_t i = session_.messages.size(); i > 0;) {
+        const auto& m = session_.messages[--i];
+        if (m.role != Role::Tool && m.role != Role::User) break;
+        pending_bytes += m.content.size() + 32;
+    }
+    size_t effective_used = ctx_used_ >= 0
+                                ? static_cast<size_t>(ctx_used_) + pending_bytes
+                                : pending_bytes;
+    size_t pct = ctx_limit_ > 0
+                     ? effective_used * 100u / static_cast<size_t>(ctx_limit_)
+                     : 0;
+    const bool context_pressure =
+        ctx_limit_ > 0 && effective_used > 0 &&
+        pct >= cfg_.compaction_threshold;
+    if (!history_pressure && !context_pressure) return;
     // Only compact if messages exist beyond the retained tail, else it would
     // replace nothing and loop every turn.
     size_t from = session_.messages.size() > 4 ? session_.messages.size() - 4 : 1;
@@ -1065,11 +1184,17 @@ void Agent::maybe_auto_compact() {
     for (size_t i = 1; i < from; ++i)
         if (session_.messages[i].role != Role::System) ++droppable;
     if (droppable == 0) return;
-    ui_.message("[auto-compact] context " +
-                util::fmt_tokens(static_cast<size_t>(ctx_used_)) + "/" +
-                util::fmt_tokens(static_cast<size_t>(ctx_limit_)) + " (" +
-                std::to_string(pct) + "%) >= threshold " +
-                std::to_string(cfg_.compaction_threshold) + "%");
+    if (context_pressure) {
+        ui_.message("[auto-compact] context " +
+                    util::fmt_tokens(effective_used) + "/" +
+                    util::fmt_tokens(static_cast<size_t>(ctx_limit_)) + " (" +
+                    std::to_string(pct) + "%) >= threshold " +
+                    std::to_string(cfg_.compaction_threshold) + "%");
+    } else {
+        ui_.message("[auto-compact] preserving history before the " +
+                    std::to_string(cfg_.max_history_messages) +
+                    "-message request limit");
+    }
     do_compact(true);
 }
 
@@ -1086,7 +1211,7 @@ void Agent::run_turn(const std::string& text) {
     }
     cancel_all_ = false;
 
-    // Compaction first, so the new message goes out below the threshold.
+    // Compact known pressure before adding the next user message.
     maybe_auto_compact();
     if (!running_ || Terminal::got_sigterm.load()) return;  // e.g. /quit
 
@@ -1099,6 +1224,8 @@ void Agent::run_turn(const std::string& text) {
     if (cfg_.markdown) ui_.append_markdown(text);
     else ui_.append(text);
     ui_.append("");
+    // Include a potentially large new prompt in the preflight pressure check.
+    maybe_auto_compact();
     ui_.append("Agent:", STYLE_BOLD | STYLE_CYAN);
     ui_.redraw();
     save_session(false);  // keep the user message even if we crash mid-response

@@ -533,6 +533,22 @@ bool OllamaClient::chat_stream(
             return true;  // requested abort remains a partial success
         }
 
+        // HTTP error responses are not guaranteed to end their JSON body with
+        // a newline, while the normal streaming parser only consumes complete
+        // NDJSON lines. Preserve Ollama's useful 4xx explanation in that case.
+        if (ctx.error.empty() && !ctx.buffer.empty()) {
+            try {
+                auto body = nlohmann::json::parse(ctx.buffer);
+                if (body.contains("error")) {
+                    ctx.error = util::sanitize_utf8(
+                        body["error"].is_string()
+                            ? body["error"].get<std::string>()
+                            : body["error"].dump());
+                }
+            } catch (...) {
+            }
+        }
+
         std::string attempt_error;
         if (mc != CURLM_OK && rc == CURLE_OK) {
             attempt_error = std::string("curl multi failed: ") + curl_multi_strerror(mc);

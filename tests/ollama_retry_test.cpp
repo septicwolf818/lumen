@@ -147,7 +147,7 @@ const std::string kSuccessBody =
 bool run_chat(OllamaClient& client, std::string& err, nlohmann::json& final_message,
               const std::function<void(int, int, const std::string&)>& on_retry,
               const std::function<bool()>& should_abort = [] { return false; },
-              std::string* streamed = nullptr) {
+              std::string* streamed = nullptr, OllamaUsage* usage = nullptr) {
     const std::vector<nlohmann::json> messages = {
         {{"role", "user"}, {"content", "hello"}}};
     return client.chat_stream(
@@ -155,7 +155,7 @@ bool run_chat(OllamaClient& client, std::string& err, nlohmann::json& final_mess
         [streamed](const std::string& token) {
             if (streamed) *streamed += token;
         },
-        nullptr, nullptr, should_abort, &err, &final_message, nullptr, on_retry);
+        nullptr, nullptr, should_abort, &err, &final_message, usage, on_retry);
 }
 
 }  // namespace
@@ -179,13 +179,14 @@ int main() {
         std::string err;
         std::string streamed;
         nlohmann::json final_message;
+        OllamaUsage usage;
         bool ok = run_chat(
             client, err, final_message,
             [&](int retry, int delay, const std::string& reason) {
                 retry_numbers.push_back(retry);
                 delays.push_back(delay);
                 reasons += reason + "\n";
-            }, [] { return false; }, &streamed);
+            }, [] { return false; }, &streamed, &usage);
         check(ok && err.empty(), "retry transient 5xx responses until success", err);
         check(server.request_count() == 3 && retry_numbers == std::vector<int>({1, 2}),
               "retry twice with numbered attempts");
@@ -194,6 +195,8 @@ int main() {
         check(streamed == "hello" &&
                   final_message.value("content", std::string()) == "hello",
               "deliver only the successful response");
+        check(usage.prompt_eval == 3 && usage.eval == 1,
+              "report Ollama prompt and generated token counts");
         check(reasons.find("temporarily unavailable") != std::string::npos &&
                   reasons.find("still unavailable") != std::string::npos,
               "include server errors in retry notifications");
@@ -209,6 +212,19 @@ int main() {
                            [&](int, int, const std::string&) { ++retries; });
         check(!ok && server.request_count() == 1 && retries == 0,
               "do not retry non-transient 4xx responses", err);
+    }
+
+    {
+        MockOllamaServer server({
+            {400, "{\"error\":\"prompt exceeds context window\"}"}
+        });
+        OllamaClient client(server.url());
+        std::string err;
+        nlohmann::json final_message;
+        bool ok = run_chat(client, err, final_message,
+                           [](int, int, const std::string&) {});
+        check(!ok && err.find("prompt exceeds context window") != std::string::npos,
+              "surface JSON error bodies without a trailing newline", err);
     }
 
     {
