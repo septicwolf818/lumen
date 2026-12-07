@@ -307,6 +307,10 @@ std::vector<DisplayLine> UI::render_source(const ReflowSource& source, int width
         if (source.text.empty()) return {DisplayLine{}};
         return render_markdown(source.text, width, source.dim);
     }
+    if (source.use_styled_spans) {
+        if (source.styled_spans.empty() && !source.empty_line_if_empty) return {};
+        return wrap_spans(source.styled_spans, width);
+    }
 
     std::vector<DisplayLine> rendered;
     size_t start = 0;
@@ -594,6 +598,233 @@ void UI::end_stream() {
     streaming_ = false;
     stream_acc_.clear();
     stream_source_.reset();
+}
+
+void UI::begin_live_output() {
+    if (live_output_active_) end_live_output();
+    live_output_active_ = true;
+    live_output_pending_cr_ = false;
+    live_output_escape_state_ = 0;
+    live_output_escape_.clear();
+    live_output_style_ = STYLE_NORMAL;
+    new_live_output_line();
+}
+
+void UI::new_live_output_line() {
+    live_output_line_ = std::make_shared<ReflowSource>();
+    live_output_line_->kind = ReflowSource::Kind::Plain;
+    live_output_line_->use_styled_spans = true;
+    live_output_line_->empty_line_if_empty = true;
+    live_output_line_rendered_ = false;
+    live_output_line_dirty_ = false;
+}
+
+void UI::render_live_output_line() {
+    if (!live_output_active_ || !live_output_line_ || !live_output_line_dirty_) return;
+    if (live_output_line_rendered_) {
+        while (!lines_.empty() && lines_.back().source == live_output_line_)
+            lines_.pop_back();
+    }
+    auto rendered = render_source(*live_output_line_, term_.cols());
+    for (auto& line : rendered) line.source = live_output_line_;
+    push_lines(std::move(rendered));
+    live_output_line_rendered_ = true;
+    live_output_line_dirty_ = false;
+}
+
+void UI::clear_live_output_line() {
+    if (!live_output_line_) return;
+    if (live_output_line_rendered_) {
+        while (!lines_.empty() && lines_.back().source == live_output_line_)
+            lines_.pop_back();
+    }
+    live_output_line_->styled_spans.clear();
+    live_output_line_rendered_ = false;
+    live_output_line_dirty_ = true;
+}
+
+void UI::apply_live_output_sgr(const std::string& params) {
+    std::vector<int> codes;
+    size_t start = 0;
+    while (start <= params.size()) {
+        size_t end = params.find(';', start);
+        std::string part = params.substr(start, end == std::string::npos
+                                                   ? std::string::npos
+                                                   : end - start);
+        int value = 0;
+        bool valid = true;
+        for (char c : part) {
+            if (c < '0' || c > '9') { valid = false; break; }
+            value = value * 10 + (c - '0');
+        }
+        codes.push_back(valid ? value : -1);
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    if (codes.empty()) codes.push_back(0);
+
+    constexpr int foreground = STYLE_RED | STYLE_GREEN | STYLE_YELLOW |
+                               STYLE_BLUE | STYLE_MAGENTA | STYLE_CYAN;
+    auto set_color = [this](int code) {
+        live_output_style_ &= ~(STYLE_RED | STYLE_GREEN | STYLE_YELLOW |
+                                STYLE_BLUE | STYLE_MAGENTA | STYLE_CYAN);
+        if (code >= 90 && code <= 97) {
+            live_output_style_ |= STYLE_BOLD;
+            code -= 60;
+        }
+        switch (code) {
+            case 31: live_output_style_ |= STYLE_RED; break;
+            case 32: live_output_style_ |= STYLE_GREEN; break;
+            case 33: live_output_style_ |= STYLE_YELLOW; break;
+            case 34: live_output_style_ |= STYLE_BLUE; break;
+            case 35: live_output_style_ |= STYLE_MAGENTA; break;
+            case 36: live_output_style_ |= STYLE_CYAN; break;
+            default: break;  // black/white map to the terminal default
+        }
+    };
+
+    for (size_t i = 0; i < codes.size(); ++i) {
+        const int code = codes[i];
+        switch (code) {
+            case 0: live_output_style_ = STYLE_NORMAL; break;
+            case 1: live_output_style_ |= STYLE_BOLD; break;
+            case 2: live_output_style_ |= STYLE_DIM; break;
+            case 4: live_output_style_ |= STYLE_UNDERLINE; break;
+            case 7: live_output_style_ |= STYLE_REVERSE; break;
+            case 22: live_output_style_ &= ~(STYLE_BOLD | STYLE_DIM); break;
+            case 24: live_output_style_ &= ~STYLE_UNDERLINE; break;
+            case 27: live_output_style_ &= ~STYLE_REVERSE; break;
+            case 39: live_output_style_ &= ~foreground; break;
+            case 30: case 31: case 32: case 33:
+            case 34: case 35: case 36: case 37:
+            case 90: case 91: case 92: case 93:
+            case 94: case 95: case 96: case 97:
+                set_color(code);
+                break;
+            case 38: case 48:  // consume unsupported indexed/RGB color tuples
+                if (i + 1 < codes.size()) {
+                    if (codes[i + 1] == 5) i = std::min(i + 2, codes.size() - 1);
+                    else if (codes[i + 1] == 2) i = std::min(i + 4, codes.size() - 1);
+                }
+                break;
+            default: break;  // unsupported SGR attributes are safely ignored
+        }
+    }
+}
+
+void UI::live_output(const std::string& chunk) {
+    if (!live_output_active_) begin_live_output();
+    auto append_byte = [this](char c) {
+        if (live_output_line_->styled_spans.empty() ||
+            live_output_line_->styled_spans.back().style != live_output_style_) {
+            live_output_line_->styled_spans.push_back({std::string(1, c),
+                                                       live_output_style_});
+        } else {
+            live_output_line_->styled_spans.back().text.push_back(c);
+        }
+        live_output_line_dirty_ = true;
+    };
+    auto finish_line = [this]() {
+        live_output_line_dirty_ = true;
+        render_live_output_line();
+        new_live_output_line();
+    };
+
+    for (unsigned char byte : chunk) {
+        const char c = static_cast<char>(byte);
+        if (live_output_escape_state_ == 1) {  // ESC prefix
+            if (c == '[') {
+                live_output_escape_state_ = 2;
+                live_output_escape_.clear();
+            } else if (c == ']' || c == 'P' || c == 'X' || c == '^' || c == '_') {
+                live_output_escape_state_ = 3;  // OSC/DCS-style string; discard it
+            } else if (c == '(' || c == ')' || c == '*' || c == '+' ||
+                       c == '-' || c == '.' || c == '/' || c == '#') {
+                live_output_escape_state_ = 5;  // two-byte designation sequence
+            } else {
+                live_output_escape_state_ = 0;  // consume other two-byte escapes
+            }
+            continue;
+        }
+        if (live_output_escape_state_ == 5) {
+            live_output_escape_state_ = 0;
+            continue;
+        }
+        if (live_output_escape_state_ == 2) {  // CSI
+            if (byte >= 0x40 && byte <= 0x7e) {
+                if (c == 'm') {
+                    apply_live_output_sgr(live_output_escape_);
+                } else if (c == 'K') {
+                    int mode = 0;
+                    if (!live_output_escape_.empty()) {
+                        try { mode = std::stoi(live_output_escape_); }
+                        catch (...) { mode = 0; }
+                    }
+                    if (mode == 2 || (mode == 0 && live_output_pending_cr_)) {
+                        clear_live_output_line();
+                        live_output_pending_cr_ = false;
+                    }
+                }
+                live_output_escape_.clear();
+                live_output_escape_state_ = 0;
+            } else if (live_output_escape_.size() < 128) {
+                live_output_escape_ += c;
+            } else {
+                live_output_escape_.clear();
+                live_output_escape_state_ = 0;
+            }
+            continue;
+        }
+        if (live_output_escape_state_ == 3) {  // OSC/DCS payload
+            if (byte == 0x07) live_output_escape_state_ = 0;
+            else if (byte == 0x1b) live_output_escape_state_ = 4;
+            continue;
+        }
+        if (live_output_escape_state_ == 4) {  // ESC inside OSC/DCS
+            live_output_escape_state_ = c == '\\' ? 0 : 3;
+            continue;
+        }
+
+        if (live_output_pending_cr_ && c == '\n') {
+            live_output_pending_cr_ = false;
+            finish_line();  // CRLF is one line ending; preserve the line
+            continue;
+        }
+        if (c == '\r') {
+            live_output_pending_cr_ = true;
+            continue;
+        }
+        if (c == '\n') {
+            live_output_pending_cr_ = false;
+            finish_line();
+            continue;
+        }
+        if (byte == 0x1b) {
+            live_output_escape_state_ = 1;
+            continue;
+        }
+        if (live_output_pending_cr_ &&
+            ((byte >= 0x20 && byte != 0x7f) || c == '\t')) {
+            clear_live_output_line();  // redraw progress text from column zero
+            live_output_pending_cr_ = false;
+        }
+        if (byte >= 0x20 && byte != 0x7f) append_byte(c);
+        else if (c == '\t') append_byte(c);  // wrap_spans expands tabs safely
+    }
+    render_live_output_line();
+}
+
+void UI::end_live_output() {
+    if (!live_output_active_) return;
+    render_live_output_line();
+    live_output_active_ = false;
+    live_output_pending_cr_ = false;
+    live_output_escape_state_ = 0;
+    live_output_escape_.clear();
+    live_output_line_.reset();
+    live_output_line_rendered_ = false;
+    live_output_line_dirty_ = false;
+    live_output_style_ = STYLE_NORMAL;
 }
 
 void UI::clear_conversation() {

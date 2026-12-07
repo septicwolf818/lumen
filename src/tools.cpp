@@ -213,7 +213,8 @@ std::string ToolRunner::path_denied(const std::string& user_path) const {
 ToolResult ToolRunner::run(const std::string& name,
                            const nlohmann::json& arguments,
                            std::function<bool(const std::string& prompt)> confirm_fn,
-                           std::function<bool()> pump_fn) {
+                           std::function<bool()> pump_fn,
+                           OutputFn output_fn) {
     // Validate before prompting: confirming a nonexistent tool would waste a
     // prompt on a call that cannot run.
     bool known = name == "read_file" || name == "write_file" || name == "edit_file" ||
@@ -252,7 +253,7 @@ ToolResult ToolRunner::run(const std::string& name,
     else if (name == "write_file") r = write_file(arguments);
     else if (name == "edit_file") r = edit_file(arguments);
     else if (name == "list_directory") r = list_directory(arguments);
-    else if (name == "execute") r = execute(arguments, pump_fn);
+    else if (name == "execute") r = execute(arguments, pump_fn, output_fn);
     else r = search(arguments, pump_fn);
 
     // execute/search can emit arbitrary bytes: always sanitize first.
@@ -618,7 +619,8 @@ ToolResult ToolRunner::list_directory(const nlohmann::json& args) {
 }
 
 ToolResult ToolRunner::execute(const nlohmann::json& args,
-                              const std::function<bool()>& pump) {
+                              const std::function<bool()>& pump,
+                              const OutputFn& output_callback) {
     if (!args.contains("command")) return {false, "missing required argument \"command\""};
     if (!args["command"].is_string()) return {false, "argument \"command\" must be a string"};
     std::string cmd = args["command"].get<std::string>();
@@ -729,6 +731,8 @@ ToolResult ToolRunner::execute(const nlohmann::json& args,
                 size_t remaining = limit - output.size();
                 size_t take = std::min(static_cast<size_t>(n), remaining);
                 output.append(buf, take);
+                if (take > 0 && output_callback)
+                    output_callback(std::string(buf, take));
                 if (static_cast<size_t>(n) > remaining) {
                     truncated = true;
                     break;
@@ -831,7 +835,7 @@ ToolResult ToolRunner::search(const nlohmann::json& args,
                       " || [ $? -eq 1 ]; fi";
     nlohmann::json a;  // reuse the execute path (no extra confirmation)
     a["command"] = cmd;
-    auto r = execute(a, pump);
+    auto r = execute(a, pump, {});
     if (r.ok && r.output == "(no output)")
         r.output = "no matches for " + util::shell_escape(pattern) + " in " + root;
     return r;

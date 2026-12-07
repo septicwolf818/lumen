@@ -259,6 +259,32 @@ int main() {
 
         ::ftruncate(capture_fd, 0);
         ::lseek(capture_fd, 0, SEEK_SET);
+        ui.clear_conversation();
+        ui.begin_live_output();
+        ui.live_output("line\r\nprogress\r\x1b[2KDone!\n\x1b[31mred\x1b[0m\n");
+        ui.end_live_output();
+        ui.redraw();
+        CapturedScreen live_output(10, 40);
+        live_output.apply(read_capture(capture_fd));
+        bool line_visible = false;
+        bool done_visible = false;
+        bool progress_replaced = true;
+        bool ansi_red = false;
+        for (int row = 1; row < 8; ++row) {
+            std::string text = live_output.row(row);
+            if (text.find("line") != std::string::npos) line_visible = true;
+            if (text.find("Done!") != std::string::npos) done_visible = true;
+            if (text.find("progress") != std::string::npos) progress_replaced = false;
+            size_t red = text.find("red");
+            if (red != std::string::npos)
+                ansi_red = live_output.style_at(row, static_cast<int>(red)) == 31;
+        }
+        check(line_visible && done_visible && progress_replaced,
+              "live command output preserves CRLF and replaces carriage-return progress");
+        check(ansi_red, "live command output converts ANSI SGR colors to UI styles");
+
+        ::ftruncate(capture_fd, 0);
+        ::lseek(capture_fd, 0, SEEK_SET);
         ui.set_input("first\n\nsecond");
         ui.redraw();
         const std::string restored_input = read_capture(capture_fd);

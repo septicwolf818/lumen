@@ -1632,6 +1632,22 @@ void Agent::process_tool_calls(const nlohmann::json& assistant_msg) {
         // a key until it returned. The pump keeps the spinner and the input
         // line live across the wait, and returns cancel_all_ so Ctrl-C kills
         // the command instead of waiting out its timeout.
+        bool streamed_output = false;
+        uint64_t last_output_redraw = 0;
+        ToolRunner::OutputFn output_fn;
+        if (name == "execute") {
+            output_fn = [this, &streamed_output, &last_output_redraw](
+                            const std::string& chunk) {
+                streamed_output = true;
+                ui_.live_output(chunk);
+                const uint64_t now = util::steady_ms();
+                if (now - last_output_redraw >= 80) {
+                    last_output_redraw = now;
+                    ui_.redraw();
+                }
+            };
+        }
+
         auto result = tools_->run(
             name, args, [this](const std::string& prompt) {
                 return ui_.confirm(input_, prompt);
@@ -1639,14 +1655,29 @@ void Agent::process_tool_calls(const nlohmann::json& assistant_msg) {
             [this]() -> bool {
                 pump_input();
                 return cancel_all_ || !running_ || Terminal::got_sigterm.load();
-            });
+            },
+            output_fn);
 
-        ui_.append("[result]", 1);
-        std::string out = result.output;
-        if (out.size() > kToolResultPreview)
-            out = out.substr(0, kToolResultPreview) + "\n[truncated]";
-        ui_.append(out, out.rfind("ERROR:", 0) == 0 ? STYLE_RED : STYLE_NORMAL);
-        ui_.append("");
+        if (name == "execute") ui_.end_live_output();
+
+        if (name == "execute" && streamed_output) {
+            if (result.output.find("[output truncated]") != std::string::npos) {
+                ui_.message("[command output truncated]", STYLE_YELLOW);
+            } else if (result.output.find("[timed out after") != std::string::npos) {
+                ui_.message("[command timed out]", STYLE_YELLOW);
+            } else if (result.output.find("[cancelled by user") != std::string::npos) {
+                ui_.message("[command cancelled]", STYLE_YELLOW);
+            } else if (!result.ok) {
+                ui_.message("[command failed]", STYLE_RED);
+            }
+        } else {
+            ui_.append("[result]", 1);
+            std::string out = result.output;
+            if (out.size() > kToolResultPreview)
+                out = out.substr(0, kToolResultPreview) + "\n[truncated]";
+            ui_.append(out, out.rfind("ERROR:", 0) == 0 ? STYLE_RED : STYLE_NORMAL);
+            ui_.append("");
+        }
         ui_.redraw();
 
         Message tool_msg;

@@ -41,6 +41,8 @@ struct Span {
 struct ReflowSource {
     enum class Kind { Plain, Markdown } kind = Kind::Plain;
     std::string text;
+    std::vector<Span> styled_spans;
+    bool use_styled_spans = false;
     int style = 0;
     bool dim = false;
     bool empty_line_if_empty = false;
@@ -76,6 +78,12 @@ public:
     void begin_stream(int style = 0);
     void stream_token(const std::string& tok);
     void end_stream();
+
+    // Live subprocess output. Handles CR/LF and safe ANSI SGR styling; other
+    // terminal control sequences are consumed rather than written raw.
+    void begin_live_output();
+    void live_output(const std::string& chunk);
+    void end_live_output();
 
     void clear_conversation();
 
@@ -164,6 +172,14 @@ private:
     std::shared_ptr<ReflowSource> stream_source_;
     size_t stream_base_ = 0;  // index of the line begin_stream() opened
     uint64_t stream_last_render_ms_ = 0;
+    bool live_output_active_ = false;
+    bool live_output_pending_cr_ = false;
+    int live_output_escape_state_ = 0;
+    std::string live_output_escape_;
+    int live_output_style_ = STYLE_NORMAL;
+    std::shared_ptr<ReflowSource> live_output_line_;
+    bool live_output_line_rendered_ = false;
+    bool live_output_line_dirty_ = false;
     size_t queue_count_ = 0;
     std::vector<std::string> hints_;  // current completion candidates (overlay)
     size_t hint_selected_ = 0;        // active candidate, kept visible in the panel
@@ -187,4 +203,8 @@ private:
     void draw_viewport();
     void draw_input();
     std::string utf8_from_cp(uint32_t cp);
+    void render_live_output_line();
+    void new_live_output_line();
+    void clear_live_output_line();
+    void apply_live_output_sgr(const std::string& params);
 };

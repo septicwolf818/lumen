@@ -28,6 +28,7 @@ public:
     using AskFn = std::function<std::optional<std::string>(
         const std::string& question, const std::vector<std::string>& options)>;
     void set_ask_fn(AskFn fn) { ask_fn_ = std::move(fn); }
+    using OutputFn = std::function<void(const std::string& chunk)>;
 
     // True if the tool is read-only (no confirmation needed).
     static bool is_readonly(const std::string& name);
@@ -38,7 +39,8 @@ public:
     ToolResult run(const std::string& name,
                    const nlohmann::json& arguments,
                    std::function<bool(const std::string& prompt)> confirm_fn,
-                   std::function<bool()> pump_fn = {});
+                   std::function<bool()> pump_fn = {},
+                   OutputFn output_fn = {});
 
 private:
     Config& cfg_;
@@ -51,7 +53,9 @@ private:
     ToolResult write_file(const nlohmann::json& args);
     ToolResult edit_file(const nlohmann::json& args);
     ToolResult list_directory(const nlohmann::json& args);
-    ToolResult execute(const nlohmann::json& args, const std::function<bool()>& pump);
+    ToolResult execute(const nlohmann::json& args,
+                       const std::function<bool()>& pump,
+                       const OutputFn& output);
     ToolResult search(const nlohmann::json& args, const std::function<bool()>& pump);
 
     std::optional<std::string> safe_path(const std::string& user_path);

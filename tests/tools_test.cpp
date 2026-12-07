@@ -69,6 +69,22 @@ int main() {
     const auto confirm = [](const std::string&) { return true; };
     const auto pump = [] { return false; };
 
+    std::string streamed;
+    bool observed_while_running = false;
+    nlohmann::json execute_args = {
+        {"command", "printf 'first\\n'; sleep 0.2; printf 'second\\r\\n'"}};
+    ToolResult execute_result = tools.run(
+        "execute", execute_args, confirm,
+        [&] {
+            if (streamed.find("first\n") != std::string::npos)
+                observed_while_running = true;
+            return false;
+        },
+        [&](const std::string& chunk) { streamed += chunk; });
+    check(execute_result.ok && streamed == "first\nsecond\r\n" &&
+              observed_while_running,
+          "execute streams output chunks before the command exits", streamed);
+
     nlohmann::json read_definition;
     for (const auto& definition : tool_definitions()) {
         if (definition["function"]["name"] == "read_file") {
