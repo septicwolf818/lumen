@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstring>
 #include <iostream>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -77,6 +78,10 @@ public:
     }
 
     int request_count() const { return requests_.load(); }
+    std::string last_request() const {
+        std::lock_guard<std::mutex> lock(request_mutex_);
+        return last_request_;
+    }
 
 private:
     static bool send_all(int fd, const std::string& data) {
@@ -89,14 +94,14 @@ private:
         return true;
     }
 
-    static void read_request(int fd) {
+    static std::string read_request(int fd) {
         std::string request;
         char buffer[2048];
         size_t header_end = std::string::npos;
         size_t content_length = 0;
         while (header_end == std::string::npos || request.size() < header_end + 4 + content_length) {
             ssize_t n = ::recv(fd, buffer, sizeof(buffer), 0);
-            if (n <= 0) return;
+            if (n <= 0) return {};
             request.append(buffer, static_cast<size_t>(n));
             header_end = request.find("\r\n\r\n");
             if (header_end != std::string::npos && content_length == 0) {
@@ -109,6 +114,9 @@ private:
                 }
             }
         }
+        return header_end == std::string::npos
+                   ? std::string()
+                   : request.substr(header_end + 4, content_length);
     }
 
     void serve() {
@@ -117,7 +125,10 @@ private:
             if (client < 0) return;
             timeval timeout{5, 0};
             ::setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-            read_request(client);
+            {
+                std::lock_guard<std::mutex> lock(request_mutex_);
+                last_request_ = read_request(client);
+            }
             ++requests_;
 
             const char* reason = reply.status == 200 ? "OK" :
@@ -137,6 +148,8 @@ private:
     int listener_ = -1;
     uint16_t port_ = 0;
     std::atomic<int> requests_{0};
+    mutable std::mutex request_mutex_;
+    std::string last_request_;
     std::thread worker_;
 };
 
@@ -200,6 +213,23 @@ int main() {
         check(reasons.find("temporarily unavailable") != std::string::npos &&
                   reasons.find("still unavailable") != std::string::npos,
               "include server errors in retry notifications");
+    }
+
+    {
+        MockOllamaServer server({{200, kSuccessBody}});
+        OllamaClient client(server.url());
+        const std::vector<nlohmann::json> messages = {
+            {{"role", "user"}, {"content", "measure this prompt"}}};
+        OllamaUsage usage;
+        std::string err;
+        bool ok = client.measure_context("test-model", messages,
+                                         nlohmann::json::array(), &usage, &err);
+        auto request = nlohmann::json::parse(server.last_request());
+        check(ok && usage.prompt_eval == 3 && server.request_count() == 1,
+              "measure exact prompt usage with Ollama", err);
+        check(request["options"]["num_predict"] == 1 &&
+                  request["messages"] == nlohmann::json(messages),
+              "bound the exact-usage probe to one token and the same prompt");
     }
 
     {

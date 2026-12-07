@@ -426,7 +426,8 @@ bool OllamaClient::chat_stream(
     std::string* err,
     nlohmann::json* final_message,
     OllamaUsage* usage,
-    std::function<void(int, int, const std::string&)> on_retry
+    std::function<void(int, int, const std::string&)> on_retry,
+    const nlohmann::json& options
 ) {
     if (err) err->clear();
 
@@ -437,6 +438,7 @@ bool OllamaClient::chat_stream(
     if (!tools.is_null() && tools.is_array() && !tools.empty()) {
         req["tools"] = tools;
     }
+    if (options.is_object() && !options.empty()) req["options"] = options;
 
     util::sanitize_json(req);  // model/tool history can carry invalid UTF-8
     std::string payload = req.dump();
@@ -608,4 +610,17 @@ bool OllamaClient::chat_stream(
             return true;
         }
     }
+}
+
+bool OllamaClient::measure_context(
+    const std::string& model,
+    const std::vector<nlohmann::json>& messages,
+    const nlohmann::json& tools,
+    OllamaUsage* usage,
+    std::string* err
+) {
+    auto ignore = [](const std::string&) {};
+    return chat_stream(model, messages, tools, ignore, ignore, nullptr, nullptr,
+                       err, nullptr, usage, nullptr,
+                       nlohmann::json{{"num_predict", 1}});
 }

@@ -58,12 +58,13 @@ private:
     // Title generation: at most one AI naming attempt per session per run.
     bool title_attempted_ = false;
 
-    // Context tracking for the status bar and auto-compaction. Every count
-    // comes from Ollama (prompt_eval_count + eval_count); no char-based
-    // estimation. ctx_used_ = -1 means nothing reported yet, limit 0 = unknown.
+    // Context tracking for the status bar and auto-compaction. Every displayed
+    // count comes from Ollama. ctx_used_ = -1 means unknown, limit 0 = unknown.
     std::string ctx_model_;      // model the tracking state belongs to
     int ctx_limit_ = 0;          // allocated window (config or /api/ps)
     int ctx_used_ = -1;          // Ollama-reported tokens for the last request
+    bool ctx_usage_matches_session_ = false;
+    bool ctx_measurement_required_ = false;
 
     void init_session();
     void update_status();
@@ -86,6 +87,7 @@ private:
     void refresh_ctx_limit();                     // detect model switch / /api/ps
     void update_ctx_display();                    // push "12.4k/32k (39%)" to UI
     void reset_ctx_tracking();                    // drop counts + limit
+    bool measure_ctx_usage();                     // exact Ollama prompt preflight
     bool save_session(bool notify = true);
     // Rename the current session: save under the new name first, delete the
     // old file only after the save succeeded, roll back the name on failure.
