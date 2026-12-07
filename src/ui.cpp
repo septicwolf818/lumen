@@ -1587,11 +1587,11 @@ void UI::set_working(bool w) {
     if (was != (working_depth_ > 0)) redraw();  // spinner appears / clears
 }
 
-void UI::tick_spinner() {
+void UI::tick_spinner(bool should_redraw) {
     if (working_depth_ <= 0) return;
     uint64_t now = util::steady_ms();
     if (now - spinner_last_ms_ < 300) return;
     spinner_last_ms_ = now;
     spinner_frame_ = (spinner_frame_ + 1) % 4;
-    redraw();
+    if (should_redraw) redraw();
 }

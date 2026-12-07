@@ -291,6 +291,24 @@ int main() {
         check(restored_input.find("↵") != std::string::npos &&
                   restored_input.find('\n') == std::string::npos,
               "restored queued-message separators render safely in the input line");
+
+        ::ftruncate(capture_fd, 0);
+        ::lseek(capture_fd, 0, SEEK_SET);
+        ui.set_working(true);
+        ui.redraw();
+        CapturedScreen spinner_before(10, 40);
+        spinner_before.apply(read_capture(capture_fd));
+        ::ftruncate(capture_fd, 0);
+        ::lseek(capture_fd, 0, SEEK_SET);
+        ::usleep(320 * 1000);
+        ui.tick_spinner(false);  // token callbacks redraw the frame themselves
+        ui.append("stream heartbeat");
+        ui.redraw();
+        CapturedScreen spinner_after(10, 40);
+        spinner_after.apply(read_capture(capture_fd));
+        check(spinner_before.row(8)[0] == '|' && spinner_after.row(8)[0] == '/',
+              "spinner advances when streaming callbacks own the redraw");
+        ui.set_working(false);
     }
 
     ::dup2(saved_stdout, STDOUT_FILENO);

@@ -1456,12 +1456,16 @@ void Agent::run_generation() {
     // Thinking models open the dim block on the first reasoning token; others
     // stream normally from the first content token.
     int phase = 0;
-    auto maybe_redraw = [this]() {
-        static uint64_t last = 0;
+    uint64_t last_redraw = 0;
+    auto maybe_redraw = [this, &last_redraw]() {
+        // Token callbacks can arrive continuously inside libcurl's perform
+        // call, delaying the normal input-pump heartbeat. Advance here too;
+        // the redraw below paints both the token and the current spinner frame.
+        ui_.tick_spinner(false);
         uint64_t now = util::steady_ms();
-        if (now - last > 80) {
+        if (now - last_redraw >= 80) {
             ui_.redraw();
-            last = now;
+            last_redraw = now;
         }
     };
     // Reasoning is stored in the session either way; the setting only controls
@@ -1478,12 +1482,13 @@ void Agent::run_generation() {
             maybe_redraw();
         };
     } else {
-        on_thinking = [this, &phase, &thinking_noted](const std::string&) {
+        on_thinking = [this, &phase, &thinking_noted, &maybe_redraw](const std::string&) {
             if (phase == 2) return;  // content already started: drop late thinking
-            if (thinking_noted) return;  // one marker per response
-            thinking_noted = true;
-            ui_.append(kThinkingIndicator, STYLE_DIM);
-            ui_.redraw();
+            if (!thinking_noted) {
+                thinking_noted = true;
+                ui_.append(kThinkingIndicator, STYLE_DIM);
+            }
+            maybe_redraw();
         };
     }
     ui_.redraw();  // "Agent:" header reaches the screen before the first token
@@ -1639,6 +1644,7 @@ void Agent::process_tool_calls(const nlohmann::json& assistant_msg) {
             output_fn = [this, &streamed_output, &last_output_redraw](
                             const std::string& chunk) {
                 streamed_output = true;
+                ui_.tick_spinner(false);
                 ui_.live_output(chunk);
                 const uint64_t now = util::steady_ms();
                 if (now - last_output_redraw >= 80) {

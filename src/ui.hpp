@@ -148,7 +148,7 @@ public:
     // frames keep the spinner up until the outermost finishes. The separator
     // row shows a |/-\ frame instead of "---".
     void set_working(bool w);
-    void tick_spinner();  // advance the frame (throttled) and redraw
+    void tick_spinner(bool redraw = true);  // advance the frame (throttled)
     void tick_marquee();
 
     int viewport_rows() const;
