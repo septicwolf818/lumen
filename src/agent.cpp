@@ -232,6 +232,7 @@ void Agent::refresh_ctx_limit() {
         ctx_limit_ = 0;
         ctx_used_ = -1;  // counts belong to the previous model
         ctx_usage_matches_session_ = false;
+        ctx_display_unknown_ = true;
     }
     if (ctx_limit_ > 0 || cfg_.model.empty()) return;
     if (cfg_.context_limit > 0) {
@@ -246,45 +247,21 @@ void Agent::reset_ctx_tracking() {
     ctx_limit_ = 0;
     ctx_used_ = -1;
     ctx_usage_matches_session_ = false;
-    ctx_measurement_required_ = false;
+    ctx_display_unknown_ = true;
 }
 
 void Agent::update_ctx_display() {
-    // Never estimate token usage from message bytes or characters.
-    std::string s = ctx_used_ >= 0
+    // Show an unknown marker whenever conversation history has changed since
+    // Ollama last reported usage. Never display a stale count as current.
+    std::string s = !ctx_display_unknown_ && ctx_used_ >= 0
                         ? util::fmt_tokens(static_cast<size_t>(ctx_used_))
                         : "?";
     if (ctx_limit_ > 0) {
         s += "/" + util::fmt_tokens(static_cast<size_t>(ctx_limit_));
-        if (ctx_used_ >= 0)
+        if (!ctx_display_unknown_ && ctx_used_ >= 0)
             s += " (" + std::to_string(ctx_used_ * 100 / ctx_limit_) + "%)";
     }
     ui_.set_context(s);
-}
-
-bool Agent::measure_ctx_usage() {
-    OllamaUsage usage;
-    std::string err;
-    if (!ollama_->measure_context(cfg_.model, build_messages(), tool_definitions(),
-                                  &usage, &err) ||
-        usage.prompt_eval < 0) {
-        ctx_used_ = -1;
-        ctx_usage_matches_session_ = false;
-        ctx_measurement_required_ = true;
-        update_ctx_display();
-        ui_.message("[ctx] exact usage unavailable" +
-                    (err.empty() ? std::string() : ": " + err), STYLE_YELLOW);
-        ui_.redraw();
-        return false;
-    }
-
-    refresh_ctx_limit();
-    ctx_used_ = usage.prompt_eval;  // the probe's one generated token is discarded
-    ctx_usage_matches_session_ = true;
-    ctx_measurement_required_ = false;
-    update_ctx_display();
-    ui_.redraw();
-    return true;
 }
 
 void Agent::new_session(const std::string& name) {
@@ -1162,7 +1139,7 @@ void Agent::do_compact(bool automatic) {
 
             ctx_used_ = -1;  // Ollama's counts no longer describe the new history
             ctx_usage_matches_session_ = false;
-            ctx_measurement_required_ = true;
+            ctx_display_unknown_ = true;
             update_ctx_display();
             ui_.message(tag + " done: " + std::to_string(before) + " -> " +
                         std::to_string(kept.size()) + " messages");
@@ -1173,10 +1150,9 @@ void Agent::do_compact(bool automatic) {
     ui_.redraw();
 }
 
-// Compact as soon as Ollama reports the context has reached the configured
-// percentage of the window. Called after a response has finished (including
-// between tool rounds), never while tokens are streaming. Only Ollama's own
-// counts are used - no character-based estimation.
+// Compact when context pressure reaches the configured threshold. Exact counts
+// come from Ollama; pending message bytes add only a conservative compaction
+// reserve until the next completed response reports fresh usage.
 void Agent::maybe_auto_compact() {
     if (!cfg_.auto_compact || cfg_.model.empty()) return;
     refresh_ctx_limit();
@@ -1188,8 +1164,8 @@ void Agent::maybe_auto_compact() {
         conversation_count >= cfg_.max_history_messages;
 
     // The latest Ollama usage may not include newly appended user/tool
-    // messages. Account conservatively so a large result cannot jump over the
-    // threshold before the next exact measurement.
+    // messages. Reserve conservatively so a large result cannot jump over the
+    // threshold before the next real response updates usage.
     size_t pending_bytes = 0;
     if (!ctx_usage_matches_session_) {
         for (size_t i = session_.messages.size(); i > 0;) {
@@ -1243,9 +1219,8 @@ void Agent::run_turn(const std::string& text) {
     }
     cancel_all_ = false;
 
-    // Compact known pressure before adding the next user message. If the last
-    // exact measurement failed, wait until we can measure the full next prompt.
-    if (!ctx_measurement_required_) maybe_auto_compact();
+    // Compact known pressure before adding the next user message.
+    maybe_auto_compact();
     if (!running_ || Terminal::got_sigterm.load()) return;  // e.g. /quit
 
     Message user;
@@ -1253,27 +1228,14 @@ void Agent::run_turn(const std::string& text) {
     user.content = text;
     session_.messages.push_back(user);
     ctx_usage_matches_session_ = false;
+    ctx_display_unknown_ = true;
 
     ui_.append("You:", STYLE_BOLD);
     if (cfg_.markdown) ui_.append_markdown(text);
     else ui_.append(text);
     ui_.append("");
-    if (ctx_measurement_required_) {
-        if (!measure_ctx_usage()) {
-            save_session(false);
-            ui_.message("Message not sent: unable to verify context usage", STYLE_YELLOW);
-            ui_.redraw();
-            return;
-        }
-    }
     // Include a potentially large new prompt in the preflight pressure check.
     maybe_auto_compact();
-    if (ctx_measurement_required_ && !measure_ctx_usage()) {
-        save_session(false);
-        ui_.message("Message not sent: unable to verify context usage", STYLE_YELLOW);
-        ui_.redraw();
-        return;
-    }
     ui_.append("Agent:", STYLE_BOLD | STYLE_CYAN);
     ui_.redraw();
     save_session(false);  // keep the user message even if we crash mid-response
@@ -1530,25 +1492,19 @@ void Agent::run_generation() {
         ui_.append("");
         ui_.message("(interrupted)", STYLE_YELLOW);
         generating_ = false;
-        bool have_exact_usage = false;
         if (usage.prompt_eval >= 0) {
             refresh_ctx_limit();
             ctx_used_ = usage.prompt_eval;
             ctx_usage_matches_session_ = true;
-            ctx_measurement_required_ = false;
-            have_exact_usage = true;
+            ctx_display_unknown_ = false;
             update_ctx_display();
             ui_.redraw();
         } else {
-            ctx_used_ = -1;
             ctx_usage_matches_session_ = false;
-            ctx_measurement_required_ = true;
-            have_exact_usage = measure_ctx_usage();
+            ctx_display_unknown_ = true;
+            update_ctx_display();
         }
-        if (have_exact_usage) {
-            maybe_auto_compact();
-            if (ctx_measurement_required_) measure_ctx_usage();
-        }
+        maybe_auto_compact();
         save_session(false);
         ui_.redraw();
         return;
@@ -1567,9 +1523,11 @@ void Agent::run_generation() {
     if (usage.prompt_eval >= 0) {
         ctx_used_ = usage.prompt_eval + (usage.eval > 0 ? usage.eval : 0);
         if (ctx_limit_ <= 0) refresh_ctx_limit();  // model is loaded now
+        ctx_display_unknown_ = false;
     } else {
         ctx_used_ = -1;
         ctx_usage_matches_session_ = false;
+        ctx_display_unknown_ = true;
     }
 
     Message asst;
@@ -1584,7 +1542,7 @@ void Agent::run_generation() {
     }
     session_.messages.push_back(asst);
     ctx_usage_matches_session_ = ctx_used_ >= 0 && usage.eval >= 0;
-    ctx_measurement_required_ = false;
+    ctx_display_unknown_ = ctx_used_ < 0;
     save_session(false);   // persist every completed model response
     update_ctx_display();  // assistant tokens are now part of the history
 
@@ -1704,26 +1662,21 @@ void Agent::process_tool_calls(const nlohmann::json& assistant_msg) {
         tool_msg.name = name;
         session_.messages.push_back(tool_msg);
         ctx_usage_matches_session_ = false;
+        ctx_display_unknown_ = true;
+        update_ctx_display();
         // Persist after each result so a mid-batch interrupt/crash never loses
         // results that already came back.
         save_session(false);
+        ui_.redraw();
     }
 
     if (cancel_all_ || !running_ || Terminal::got_sigterm.load()) return;
-
-    // Tool results are not counted until Ollama evaluates the next prompt.
-    // Ask Ollama to measure that exact prompt before starting another round.
-    if (!measure_ctx_usage()) {
-        ctx_measurement_required_ = true;
-        return;
-    }
 
     // Mid-loop compaction: the response and its tool results are complete, so
     // the model is idle. Compact at threshold here, then continue the loop
     // exactly as before with the (possibly compacted) history.
     maybe_auto_compact();
     if (cancel_all_ || !running_ || Terminal::got_sigterm.load()) return;
-    if (ctx_measurement_required_ && !measure_ctx_usage()) return;
 
     ui_.append("Agent:", STYLE_BOLD | STYLE_CYAN);  // continue with the results
     run_generation();

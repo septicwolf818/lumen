@@ -64,7 +64,7 @@ private:
     int ctx_limit_ = 0;          // allocated window (config or /api/ps)
     int ctx_used_ = -1;          // Ollama-reported tokens for the last request
     bool ctx_usage_matches_session_ = false;
-    bool ctx_measurement_required_ = false;
+    bool ctx_display_unknown_ = true;
 
     void init_session();
     void update_status();
@@ -87,7 +87,6 @@ private:
     void refresh_ctx_limit();                     // detect model switch / /api/ps
     void update_ctx_display();                    // push "12.4k/32k (39%)" to UI
     void reset_ctx_tracking();                    // drop counts + limit
-    bool measure_ctx_usage();                     // exact Ollama prompt preflight
     bool save_session(bool notify = true);
     // Rename the current session: save under the new name first, delete the
     // old file only after the save succeeded, roll back the name on failure.

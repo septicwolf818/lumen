@@ -46,17 +46,8 @@ public:
         nlohmann::json* final_message = nullptr,  // filled with full assistant message
         OllamaUsage* usage = nullptr,
         // Called before each retry with 1-based retry number, delay, and cause.
-        std::function<void(int, int, const std::string&)> on_retry = nullptr,
-        const nlohmann::json& options = nullptr
+        std::function<void(int, int, const std::string&)> on_retry = nullptr
     );
-
-    // Measure prompt usage through Ollama without adding a response to the
-    // conversation. Generates at most one ignored token to obtain exact usage.
-    bool measure_context(const std::string& model,
-                        const std::vector<nlohmann::json>& messages,
-                        const nlohmann::json& tools,
-                        OllamaUsage* usage,
-                        std::string* err = nullptr);
 
     // Load a local model with a tiny, thinking-off request so /api/ps can
     // report its allocated context window before the first real prompt.
