@@ -85,6 +85,15 @@ int main() {
               observed_while_running,
           "execute streams output chunks before the command exits", streamed);
 
+    streamed.clear();
+    execute_args = {{"command", "readlink /proc/self/fd/0"}};
+    execute_result = tools.run(
+        "execute", execute_args, confirm, pump,
+        [&](const std::string& chunk) { streamed += chunk; });
+    check(execute_result.ok && streamed.find("/dev/null") != std::string::npos,
+          "execute does not let child commands consume the UI's terminal input",
+          streamed);
+
     nlohmann::json read_definition;
     for (const auto& definition : tool_definitions()) {
         if (definition["function"]["name"] == "read_file") {

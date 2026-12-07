@@ -660,6 +660,13 @@ ToolResult ToolRunner::execute(const nlohmann::json& args,
         dup2(pipefd[1], STDOUT_FILENO);
         dup2(pipefd[1], STDERR_FILENO);
         close(pipefd[1]);
+        int nullfd = open("/dev/null", O_RDONLY);
+        if (nullfd < 0 || dup2(nullfd, STDIN_FILENO) < 0) {
+            static const char m[] = "stdin setup failed: cannot isolate command input\n";
+            ssize_t w = ::write(STDERR_FILENO, m, sizeof(m) - 1); (void)w;
+            _exit(127);
+        }
+        if (nullfd != STDIN_FILENO) close(nullfd);
         if (chdir(cwd_.c_str()) != 0) {
             static const char m[] = "chdir failed: cannot change to the working directory\n";
             ssize_t w = ::write(STDOUT_FILENO, m, sizeof(m) - 1); (void)w;

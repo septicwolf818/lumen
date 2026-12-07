@@ -1638,18 +1638,26 @@ void Agent::process_tool_calls(const nlohmann::json& assistant_msg) {
         // line live across the wait, and returns cancel_all_ so Ctrl-C kills
         // the command instead of waiting out its timeout.
         bool streamed_output = false;
-        uint64_t last_output_redraw = 0;
+        uint64_t last_output_redraw = util::steady_ms();
+        std::string pending_output;
+        auto flush_output = [this, &pending_output, &last_output_redraw]() {
+            if (pending_output.empty()) return;
+            ui_.tick_spinner(false);
+            ui_.live_output(pending_output);
+            pending_output.clear();
+            last_output_redraw = util::steady_ms();
+            ui_.redraw();
+        };
         ToolRunner::OutputFn output_fn;
         if (name == "execute") {
-            output_fn = [this, &streamed_output, &last_output_redraw](
+            output_fn = [this, &streamed_output, &pending_output,
+                         &last_output_redraw, &flush_output](
                             const std::string& chunk) {
                 streamed_output = true;
-                ui_.tick_spinner(false);
-                ui_.live_output(chunk);
+                pending_output += chunk;
                 const uint64_t now = util::steady_ms();
                 if (now - last_output_redraw >= 80) {
-                    last_output_redraw = now;
-                    ui_.redraw();
+                    flush_output();
                 }
             };
         }
@@ -1664,7 +1672,10 @@ void Agent::process_tool_calls(const nlohmann::json& assistant_msg) {
             },
             output_fn);
 
-        if (name == "execute") ui_.end_live_output();
+        if (name == "execute") {
+            flush_output();
+            ui_.end_live_output();
+        }
 
         if (name == "execute" && streamed_output) {
             if (result.output.find("[output truncated]") != std::string::npos) {
