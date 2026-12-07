@@ -256,6 +256,15 @@ int main() {
             thinking_wide.contains_text_with_style("dim after", 0x200);
         check(thinking_styles_isolated,
               "thinking dim text and cyan code remain isolated after reflow");
+
+        ::ftruncate(capture_fd, 0);
+        ::lseek(capture_fd, 0, SEEK_SET);
+        ui.set_input("first\n\nsecond");
+        ui.redraw();
+        const std::string restored_input = read_capture(capture_fd);
+        check(restored_input.find("↵") != std::string::npos &&
+                  restored_input.find('\n') == std::string::npos,
+              "restored queued-message separators render safely in the input line");
     }
 
     ::dup2(saved_stdout, STDOUT_FILENO);

@@ -52,7 +52,7 @@ private:
     // messages batched into one combined turn. The single lane is what keeps a
     // command from overtaking a message typed before it.
     std::deque<std::string> queue_;
-    // Cancel requested (Ctrl+C or slash): stop generation, tool rounds and queue.
+    // Cancel requested (Ctrl+C or slash): stop generation and tool rounds.
     bool cancel_all_ = false;
 
     // Title generation: at most one AI naming attempt per session per run.
@@ -75,6 +75,7 @@ private:
     void run_turn(const std::string& text);       // one user turn + generation
     void pump_input();                            // read keys while generating
     void flush_queue();                           // send queued messages and commands
+    void restore_queue_to_input();                // keep queued input on cancellation
     void replay_message(const Message& m);        // redraw one stored message
     void run_generation();
     void process_tool_calls(const nlohmann::json& assistant_msg);

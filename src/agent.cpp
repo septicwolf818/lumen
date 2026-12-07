@@ -1245,8 +1245,8 @@ void Agent::handle_prompt(const std::string& text) {
 // Send queued input FIFO, batching consecutive plain messages into one combined
 // turn; a queued slash command runs at its position, flushing any batch before
 // it. Messages and commands share this one lane so they keep the order they were
-// typed in. An interrupt does NOT drop the queue (only an explicit Ctrl+C does),
-// so messages survive a slash-cancel of the agent loop.
+// typed in. A slash command cancels the current generation but leaves this queue
+// intact for the normal flush; Ctrl+C returns pending input to the editor.
 void Agent::flush_queue() {
     cancel_all_ = false;
     while (running_ && !Terminal::got_sigterm.load() && !queue_.empty()) {
@@ -1277,6 +1277,27 @@ void Agent::flush_queue() {
     if (!queue_.empty()) ui_.redraw();
 }
 
+// Cancellation should stop pending work without losing input the user already
+// submitted. Keep the queue's FIFO batch separator and append any in-progress
+// draft after it, since that draft was typed later.
+void Agent::restore_queue_to_input() {
+    std::string restored;
+    for (const auto& queued : queue_) {
+        if (!restored.empty()) restored += "\n\n";
+        restored += queued;
+    }
+
+    const std::string& draft = ui_.input_buf();
+    if (!draft.empty()) {
+        if (!restored.empty()) restored += "\n\n";
+        restored += draft;
+    }
+
+    queue_.clear();
+    ui_.set_queue(0);
+    ui_.set_input(restored);
+}
+
 // Read keys while generating. Called from curl callbacks and from a running
 // tool's wait, so it may edit/complete the input and queue submissions, but
 // never dispatch a prompt or command directly.
@@ -1293,8 +1314,7 @@ void Agent::pump_input() {
                 running_ = false;
                 abort_gen_ = true;
                 cancel_all_ = true;
-                queue_.clear();
-                ui_.set_queue(0);
+                restore_queue_to_input();
                 ui_.redraw();
                 return;
             }
@@ -1325,10 +1345,7 @@ void Agent::pump_input() {
             case Key::CtrlC:
                 abort_gen_ = true;
                 cancel_all_ = true;
-                queue_.clear();  // cancel means cancel, queue included
-
-                ui_.set_queue(0);
-                ui_.set_input("");
+                restore_queue_to_input();
                 ui_.redraw();
                 break;
             case Key::Char:
@@ -1375,8 +1392,7 @@ void Agent::run_generation() {
         if (Terminal::got_sigint.load()) {
             abort_gen_ = true;
             cancel_all_ = true;
-            queue_.clear();  // Ctrl+C cancels everything, including the queue
-            ui_.set_queue(0);
+            restore_queue_to_input();
             Terminal::got_sigint.store(false);
         }
         pump_input();  // keep the input line alive while generating

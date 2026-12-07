@@ -84,13 +84,18 @@ void push_status_chars(std::vector<StatusChar>& out, const std::string& s, int s
 
 std::string input_window(const std::string& s, size_t cursor, size_t columns,
                         size_t& cursor_column) {
-    struct Unit { size_t begin; size_t end; size_t width; };
+    struct Unit { size_t end; size_t width; std::string shown; };
     std::vector<Unit> units;
     for (size_t i = 0; i < s.size();) {
         size_t len = utf8_seq_len(static_cast<unsigned char>(s[i]));
         if (i + len > s.size()) len = 1;
         std::string part = s.substr(i, len);
-        units.push_back({i, i + len, util::utf8_display_width(part)});
+        // Restored queued prompts can contain line breaks (the same separator
+        // used when queued messages are batched). Show them visibly without
+        // writing terminal control characters into the single-line editor.
+        std::string shown = part == "\n" ? "↵" : part;
+        size_t width = part == "\n" ? 1 : util::utf8_display_width(shown);
+        units.push_back({i + len, width, std::move(shown)});
         i += len;
     }
     cursor = std::min(cursor, s.size());
@@ -114,11 +119,11 @@ std::string input_window(const std::string& s, size_t cursor, size_t columns,
     }
     if (cursor_idx > end_idx) cursor_idx = end_idx;
 
-    size_t start_byte = start_idx < units.size() ? units[start_idx].begin : s.size();
-    size_t end_byte = end_idx > start_idx ? units[end_idx - 1].end : start_byte;
     cursor_column = 0;
     for (size_t i = start_idx; i < cursor_idx; ++i) cursor_column += units[i].width;
-    return s.substr(start_byte, end_byte - start_byte);
+    std::string out;
+    for (size_t i = start_idx; i < end_idx; ++i) out += units[i].shown;
+    return out;
 }
 
 std::string sanitize_text(const std::string& in) {
