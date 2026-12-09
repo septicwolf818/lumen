@@ -64,7 +64,7 @@ private:
     int ctx_limit_ = 0;          // allocated window (config or /api/ps)
     int ctx_used_ = -1;          // Ollama-reported tokens for the last request
     bool ctx_usage_matches_session_ = false;
-    bool ctx_display_unknown_ = true;
+    bool ctx_usage_stale_ = false;
 
     void init_session();
     void update_status();

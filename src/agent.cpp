@@ -232,7 +232,7 @@ void Agent::refresh_ctx_limit() {
         ctx_limit_ = 0;
         ctx_used_ = -1;  // counts belong to the previous model
         ctx_usage_matches_session_ = false;
-        ctx_display_unknown_ = true;
+        ctx_usage_stale_ = false;
     }
     if (ctx_limit_ > 0 || cfg_.model.empty()) return;
     if (cfg_.context_limit > 0) {
@@ -247,19 +247,21 @@ void Agent::reset_ctx_tracking() {
     ctx_limit_ = 0;
     ctx_used_ = -1;
     ctx_usage_matches_session_ = false;
-    ctx_display_unknown_ = true;
+    ctx_usage_stale_ = false;
 }
 
 void Agent::update_ctx_display() {
-    // Show an unknown marker whenever conversation history has changed since
-    // Ollama last reported usage. Never display a stale count as current.
-    std::string s = !ctx_display_unknown_ && ctx_used_ >= 0
-                        ? util::fmt_tokens(static_cast<size_t>(ctx_used_))
+    // Keep the last real Ollama reading visible, marking it stale while newer
+    // user/tool messages have not yet been included in a completed request.
+    std::string s = ctx_used_ >= 0
+                        ? util::fmt_tokens(static_cast<size_t>(ctx_used_)) +
+                              (ctx_usage_stale_ ? "*" : "")
                         : "?";
     if (ctx_limit_ > 0) {
         s += "/" + util::fmt_tokens(static_cast<size_t>(ctx_limit_));
-        if (!ctx_display_unknown_ && ctx_used_ >= 0)
-            s += " (" + std::to_string(ctx_used_ * 100 / ctx_limit_) + "%)";
+        if (ctx_used_ >= 0)
+            s += " (" + std::to_string(ctx_used_ * 100 / ctx_limit_) + "%" +
+                 (ctx_usage_stale_ ? "*" : "") + ")";
     }
     ui_.set_context(s);
 }
@@ -1139,7 +1141,7 @@ void Agent::do_compact(bool automatic) {
 
             ctx_used_ = -1;  // Ollama's counts no longer describe the new history
             ctx_usage_matches_session_ = false;
-            ctx_display_unknown_ = true;
+            ctx_usage_stale_ = false;
             update_ctx_display();
             ui_.message(tag + " done: " + std::to_string(before) + " -> " +
                         std::to_string(kept.size()) + " messages");
@@ -1228,7 +1230,7 @@ void Agent::run_turn(const std::string& text) {
     user.content = text;
     session_.messages.push_back(user);
     ctx_usage_matches_session_ = false;
-    ctx_display_unknown_ = true;
+    ctx_usage_stale_ = true;
 
     ui_.append("You:", STYLE_BOLD);
     if (cfg_.markdown) ui_.append_markdown(text);
@@ -1496,12 +1498,12 @@ void Agent::run_generation() {
             refresh_ctx_limit();
             ctx_used_ = usage.prompt_eval;
             ctx_usage_matches_session_ = true;
-            ctx_display_unknown_ = false;
+            ctx_usage_stale_ = false;
             update_ctx_display();
             ui_.redraw();
         } else {
             ctx_usage_matches_session_ = false;
-            ctx_display_unknown_ = true;
+            ctx_usage_stale_ = true;
             update_ctx_display();
         }
         maybe_auto_compact();
@@ -1523,11 +1525,11 @@ void Agent::run_generation() {
     if (usage.prompt_eval >= 0) {
         ctx_used_ = usage.prompt_eval + (usage.eval > 0 ? usage.eval : 0);
         if (ctx_limit_ <= 0) refresh_ctx_limit();  // model is loaded now
-        ctx_display_unknown_ = false;
+        ctx_usage_stale_ = false;
     } else {
         ctx_used_ = -1;
         ctx_usage_matches_session_ = false;
-        ctx_display_unknown_ = true;
+        ctx_usage_stale_ = false;
     }
 
     Message asst;
@@ -1542,7 +1544,7 @@ void Agent::run_generation() {
     }
     session_.messages.push_back(asst);
     ctx_usage_matches_session_ = ctx_used_ >= 0 && usage.eval >= 0;
-    ctx_display_unknown_ = ctx_used_ < 0;
+    ctx_usage_stale_ = ctx_used_ < 0 || usage.eval < 0;
     save_session(false);   // persist every completed model response
     update_ctx_display();  // assistant tokens are now part of the history
 
@@ -1662,7 +1664,7 @@ void Agent::process_tool_calls(const nlohmann::json& assistant_msg) {
         tool_msg.name = name;
         session_.messages.push_back(tool_msg);
         ctx_usage_matches_session_ = false;
-        ctx_display_unknown_ = true;
+        ctx_usage_stale_ = true;
         update_ctx_display();
         // Persist after each result so a mid-batch interrupt/crash never loses
         // results that already came back.

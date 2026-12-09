@@ -193,6 +193,9 @@ Paths passed to `/cd` and to tool `path` arguments may start with `~`.
 | `context_limit` | Override the detected context window (0 = detect from Ollama). |
 | `last_session` | Session restored on startup. |
 
+The context meter shows the latest usage Ollama reported. An asterisk marks it
+stale while newer messages are waiting to be included in a completed request.
+
 Environment override:
 
 ```bash
