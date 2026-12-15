@@ -1571,6 +1571,7 @@ void Agent::process_tool_calls(const nlohmann::json& assistant_msg) {
         if (cancel_all_ || !running_ || Terminal::got_sigterm.load()) return;
         std::string name;
         nlohmann::json args = nlohmann::json::object();
+        std::string arguments_error;
         std::string id = "call";
         if (tc.contains("id") && tc["id"].is_string()) id = tc["id"].get<std::string>();
         if (tc.contains("function")) {
@@ -1578,15 +1579,7 @@ void Agent::process_tool_calls(const nlohmann::json& assistant_msg) {
             if (fn.contains("name") && fn["name"].is_string())
                 name = fn["name"].get<std::string>();
             if (fn.contains("arguments")) {
-                if (fn["arguments"].is_string()) {
-                    try {
-                        args = nlohmann::json::parse(fn["arguments"].get<std::string>());
-                    } catch (...) {
-                        args = nlohmann::json::object();
-                    }
-                } else {
-                    args = fn["arguments"];
-                }
+                parse_tool_arguments(fn["arguments"], args, &arguments_error);
             }
         }
         ui_.append("[tool] " + name, STYLE_YELLOW);
@@ -1622,15 +1615,21 @@ void Agent::process_tool_calls(const nlohmann::json& assistant_msg) {
             };
         }
 
-        auto result = tools_->run(
-            name, args, [this](const std::string& prompt) {
-                return ui_.confirm(input_, prompt);
-            },
-            [this]() -> bool {
-                pump_input();
-                return cancel_all_ || !running_ || Terminal::got_sigterm.load();
-            },
-            output_fn);
+        ToolResult result;
+        if (!arguments_error.empty()) {
+            result.ok = false;
+            result.output = "ERROR: Tool call failed: " + arguments_error;
+        } else {
+            result = tools_->run(
+                name, args, [this](const std::string& prompt) {
+                    return ui_.confirm(input_, prompt);
+                },
+                [this]() -> bool {
+                    pump_input();
+                    return cancel_all_ || !running_ || Terminal::got_sigterm.load();
+                },
+                output_fn);
+        }
 
         if (name == "execute") {
             flush_output();

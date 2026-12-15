@@ -15,6 +15,29 @@
 #include <sys/wait.h>
 #include <fcntl.h>
 
+bool parse_tool_arguments(const nlohmann::json& raw,
+                          nlohmann::json& arguments,
+                          std::string* err) {
+    if (err) err->clear();
+
+    if (raw.is_string()) {
+        try {
+            arguments = nlohmann::json::parse(raw.get<std::string>());
+        } catch (const nlohmann::json::parse_error& e) {
+            if (err) *err = std::string("arguments are not valid JSON: ") + e.what();
+            return false;
+        }
+    } else {
+        arguments = raw;
+    }
+
+    if (!arguments.is_object()) {
+        if (err) *err = "arguments must be a JSON object";
+        return false;
+    }
+    return true;
+}
+
 namespace {
 
 // Ceiling on a per-call timeout, so a model cannot ask execute() to hang for
