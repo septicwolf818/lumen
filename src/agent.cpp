@@ -559,11 +559,12 @@ std::vector<nlohmann::json> Agent::build_messages() const {
     // The system prompt is not conversation history. Keep it, then send only
     // the most recent configured number of conversation messages. If a window
     // starts in the middle of a tool-result run, drop those orphaned results.
+    // 0 disables the cap (the full conversation is sent).
     size_t start = 0;
     const size_t cap = cfg_.max_history_messages;
     size_t conversation_count = session_.messages.size() -
                                 (system_index < session_.messages.size() ? 1 : 0);
-    if (cap < conversation_count) {
+    if (cap > 0 && cap < conversation_count) {
         start = session_.messages.size() - cap;
         if (system_index < start) start = std::max(start, system_index + 1);
         while (start < session_.messages.size() &&

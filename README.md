@@ -187,8 +187,8 @@ Paths passed to `/cd` and to tool `path` arguments may start with `~`.
 | `max_file_bytes` | Read/write size cap for file tools. |
 | `max_tool_output_bytes` | Truncation cap for tool output. |
 | `command_timeout` | Seconds one `execute` command may run before it is killed (0 = no limit). |
-| `max_history_messages` | Recent conversation messages sent per request; the system prompt is additional. |
-| `auto_compact` | Compact automatically when Ollama reports the context limit was reached (after a response finishes, including between tool rounds). |
+| `max_history_messages` | Recent conversation messages sent per request; the system prompt is additional. `0` disables the cap (sends the full conversation). |
+| `auto_compact` | Compact automatically when the context threshold or the history-message limit is reached (after a response finishes, including between tool rounds). Set to `false` to disable automatic compaction. |
 | `compaction_threshold` | Percentage of Ollama's reported context usage that triggers compaction. |
 | `context_limit` | Override the detected context window (0 = detect from Ollama). |
 | `last_session` | Session restored on startup. |
