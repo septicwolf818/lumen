@@ -32,7 +32,7 @@ inline const std::vector<Info>& catalog() {
         {"max_file_bytes",       Kind::Number, "read/write size cap in bytes", {}},
         {"max_tool_output_bytes",Kind::Number, "tool output truncation cap in bytes", {}},
         {"command_timeout",      Kind::Number, "seconds for one execute call; 0 = no limit", {}},
-        {"max_history_messages", Kind::Number, "recent messages sent per request", {}},
+        {"max_history_messages", Kind::Number, "recent messages sent per request; 0 disables the cap", {}},
         {"auto_compact",         Kind::Bool,   "compact at the reported context threshold", {"true", "false"}},
         {"compaction_threshold", Kind::Number, "percentage of the context window; 10..99", {}},
         {"context_limit",        Kind::Number, "override the detected window; 0 = detect from Ollama", {}},
