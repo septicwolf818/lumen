@@ -45,6 +45,25 @@ bool has_temp_file(const fs::path& directory) {
 }  // namespace
 
 int main() {
+    {
+        nlohmann::json parsed;
+        std::string error;
+        check(parse_tool_arguments("{\"path\":\"README.md\"}", parsed, &error) &&
+                  parsed.value("path", std::string()) == "README.md",
+              "parse serialized function arguments");
+        check(parse_tool_arguments(nlohmann::json{{"path", "README.md"}},
+                                  parsed, &error) &&
+                  parsed.value("path", std::string()) == "README.md",
+              "accept object-form function arguments");
+        check(!parse_tool_arguments("<arguments><path>README.md</path></arguments>",
+                                    parsed, &error) &&
+                  error.find("not valid JSON") != std::string::npos,
+              "reject malformed XML/function arguments with a diagnostic", error);
+        check(!parse_tool_arguments("[]", parsed, &error) &&
+                  error.find("JSON object") != std::string::npos,
+              "reject non-object function arguments", error);
+    }
+
     std::string temp_template =
         (fs::temp_directory_path() / "lumen-tools-test-XXXXXX").string();
     std::vector<char> temp_name(temp_template.begin(), temp_template.end());

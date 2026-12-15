@@ -15,6 +15,12 @@ struct ToolResult {
 // Tool definitions for Ollama
 nlohmann::json tool_definitions();
 
+// Decode function arguments from Ollama's object or serialized-JSON form.
+// Returns false with a diagnostic when arguments are malformed.
+bool parse_tool_arguments(const nlohmann::json& raw,
+                         nlohmann::json& arguments,
+                         std::string* err = nullptr);
+
 class ToolRunner {
 public:
     ToolRunner(Config& cfg, std::string cwd);
